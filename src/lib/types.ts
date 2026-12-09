@@ -20,6 +20,7 @@ export interface PageInfo {
   src?: string;              // 图片 URL（样稿 / 图片 / PPT 导出的幻灯片图）
   doc?: { pdf: string; index: number };   // 用 pdf.js 渲染 pdf 的第 index 页（0 起）
   w: number; h: number;
+  pending?: boolean;         // PPT 边转边看：该页尚在后台导出中，先按真实宽高比展示温和骨架，导出完秒出图
   slides?: number[][];
   /** PPT 分步：按 clicks 下翻页笔才放完这一页；steps 是中间画面（没有 src / doc 的就是整页原图） */
   clicks?: number;
@@ -87,6 +88,15 @@ export interface DeskWin {
   sim?: unknown;                             // 演示的播放状态（切走时保存）
 }
 
+/** 学生界面简洁快速的左右分屏状态（教师监看端与学生窗口实时同步） */
+export interface SplitView {
+  kind: 'board' | 'dual' | 'same';          // board=课件+黑板；dual=双课件并排；same=同课件双页对照
+  ratio: number;                            // 左屏宽度比例（0.25 ~ 0.75，默认 0.5）
+  rightId?: string;                         // 右屏课件/黑板 ID（same 模式下与左屏课件相同）
+  rightView?: View;                         // 右屏独立视图（独立页码、缩放、长黑板位置等）
+  activeSide: 'left' | 'right';             // 当前操作与书写聚焦侧
+}
+
 // ── 笔迹 ──────────────────────────────────────────────────
 export type Tool =
   | 'pointer' | 'pen' | 'marker' | 'highlighter' | 'eraser' | 'lasso'
@@ -119,6 +129,10 @@ export interface Stroke {
   flip?: boolean;          // tool = 'image'：左右镜像（先镜像再旋转）
   tint?: boolean;          // tool = 'image'：单色线稿（插件图形），深色黑板上按粉笔色重新着色
   shape?: 'plain';         // tool = 'triangle'：普通三角形（非物理学科），缺省是带地面阴影线的斜面
+  // tool = 'ellipse' 的圆（1.9.0 起，全部可选、老笔迹没有这些字段照常画）：pts 仍是外接矩形两角
+  circleMode?: 'box' | 'center' | 'tangent';   // 画的时候用的方式：外接框 / 圆心定圆 / 切点找圆（只作记录，画法只看 pts）
+  showCenter?: boolean;    // 标出圆心 O（有 arc 时同时画到两端的半径虚线）
+  arc?: [number, number];  // 只画一段圆弧：起止角（度，0° 向右、逆时针为正，和课本一致）
   plot?: { expr: string; x0: number; x1: number; y0: number; y1: number; xl: string; yl: string; shade?: [number, number] };
 }
 
@@ -143,6 +157,8 @@ export interface Student {
 export type GroupKind = 'pair' | 'small' | 'class';
 
 export interface LessonSlot {
+  /** 仅跳过这些日期，保留循环课表。 */
+  skipDates?: string[];
   date?: string;
   id: string;
   studentId: string;

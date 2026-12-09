@@ -1,7 +1,7 @@
 // 1.7.0 第 5、6、7 项：小羽归档 / 记一次备课都进「备课」；旧的 kind=prep 文件启动时补成备课（幂等）；学生的最近文件；课前一句话
 import assert from 'node:assert/strict';
 import { lessonBrief, migratePreps, prepLine, topicOf, upsertPrep } from '../src/lib/prepRecord';
-import { studentRecent } from '../src/lib/recentLogic';
+import { backfillStudentRecents, studentRecent } from '../src/lib/recentLogic';
 import { needsConvert, prepPaths } from '../src/lib/prepRecord';
 import { oneLineOf } from '../src/lib/parentReport';
 import type { LessonNote, Prep, StudentFile } from '../src/lib/studyLogic';
@@ -48,13 +48,35 @@ ok('备课一记下就排上后台转码：只转 PPT / Word', () => {
   assert.ok(needsConvert('a.pptx') && needsConvert('b.DOCX') && !needsConvert('c.pdf') && !needsConvert('https://x/a.pptx'));
   assert.deepEqual(prepPaths({ files: ['a.pdf', 'b.pptx'], materials: ['c.docx', 'b.pptx'], courseware: ['d.ppt'] }), ['b.pptx', 'd.ppt', 'c.docx']);
 });
-ok('学生的「最近」：这位学生名下最近打开过的排前面，其余按更新时间；别的学生的不出现', () => {
+ok('学生的「最近」：只列该生名下真实打开过的课件并带上次使用日期，不混入板书 PDF / 课后总结 / 家长反馈长图，为空时可从录像 chapters 回填', () => {
   const files = [F('a', 'D:/a/错题.pdf', '2026-11-10T00:00:00Z', 'doc'), F('a', 'D:/a/板书.png', '2026-11-16T00:00:00Z', 'board'), F('b', 'D:/b/别人的.pdf', '2026-11-17T00:00:00Z', 'doc')];
-  const preps: Prep[] = [{ id: 'p', studentId: 'a', date: '2026-11-18', at: '2026-11-17T00:00:00Z', topic: 't', points: [], materials: ['D:/课件/电磁感应.pptx'], questionIds: [], plan: '', files: [], via: 'ai' }];
   const lessons = [{ id: 'l', studentId: 'a', date: '2026-11-15', at: '2026-11-15T12:00:00Z', files: ['D:/s/课后反馈.png'] }] as unknown as LessonNote[];
-  const r = studentRecent({ studentId: 'a', recents: ['D:/b/别人的.pdf', 'D:/a/错题.pdf', 'D:/其他/无关.pdf'], files, preps, lessons });
-  assert.deepEqual(r.map((x) => x.path), ['D:/a/错题.pdf', 'D:/课件/电磁感应.pptx', 'D:/a/板书.png', 'D:/s/课后反馈.png']);
-  assert.ok(r[0].opened); assert.match(r[1].why, /备课/);
+  const studentRecents = {
+    a: [
+      { id: 'D:/课件/电磁感应.pptx', at: Date.parse('2026-11-17T10:00:00Z') },
+      { id: 'D:/a/错题.pdf', at: Date.parse('2026-11-16T09:00:00Z') },
+      { id: 'D:/a/板书.png', at: Date.parse('2026-11-18T09:00:00Z') },
+      { id: 'D:/s/课后反馈.png', at: Date.parse('2026-11-18T10:00:00Z') },
+      { id: 'board-long-123', at: Date.parse('2026-11-18T11:00:00Z') },
+    ],
+    b: [{ id: 'D:/b/别人的.pdf', at: Date.parse('2026-11-17T12:00:00Z') }],
+  };
+  const r = studentRecent({ studentId: 'a', studentRecents, files, lessons, nowMs: Date.parse('2026-11-20T12:00:00Z') });
+  assert.deepEqual(r.map((x) => x.path), ['D:/课件/电磁感应.pptx', 'D:/a/错题.pdf']);
+  assert.ok(r.every((x) => x.opened && x.dateLabel.length > 0));
+
+  const libSet = new Set(['D:/课件/动量守恒.pptx', 'D:/课件/碰撞专题.pdf']);
+  const filled = backfillStudentRecents({
+    studentId: 'c',
+    existing: [],
+    recordings: [
+      { studentId: 'c', startedAt: 1000_000, chapters: [{ t: 10, kind: 'board', ref: 'board' }, { t: 30, kind: 'material', ref: 'D:/课件/动量守恒.pptx' }, { t: 90, kind: 'material', ref: 'D:/不存在/旧文件.pptx' }] },
+      { studentId: 'c', startedAt: 2000_000, chapters: [{ t: 20, kind: 'material', ref: 'D:/课件/碰撞专题.pdf' }] },
+      { studentId: 'other', startedAt: 3000_000, chapters: [{ t: 10, kind: 'material', ref: 'D:/课件/动量守恒.pptx' }] },
+    ],
+    matchLibrary: (ref) => (ref && libSet.has(ref) ? ref : null),
+  });
+  assert.deepEqual(filled.map((x) => x.id), ['D:/课件/碰撞专题.pdf', 'D:/课件/动量守恒.pptx']);
 });
 ok('课前一句话：上节讲了什么 + 这节备课', () => {
   const lessons = [

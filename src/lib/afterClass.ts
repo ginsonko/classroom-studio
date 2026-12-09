@@ -53,8 +53,8 @@ export function stepsFor(row: RecordRow, o: { settings: AfterSettings; summaryOn
   const board = row.after?.board ?? useAfter.getState().board[row.id];
   return pipeline({ ...row, ...(job ? { progress: job.progress } : {}), after: { ...(row.after ?? {}), ...(board ? { board } : {}) } }, {
     settings: o.settings, summaryOn: o.summaryOn, boardOn: !!o.settings.afterBoard,
-    asr: asr ? { installed: asr.setup.installed, current: asr.current, queue: asr.queue } : null,
-    busy: useRecordAnalysis.getState().busy[row.id], aiOnline: o.aiOnline, quiet: quietRecords.has(row.id),
+    asr: asr ? { installed: asr.setup.installed, installing: asr.setup.phase === 'running', installPct: asr.setup.pct, current: asr.current, queue: asr.queue } : null,
+    busy: useRecordAnalysis.getState().busy[row.id], aiOnline: o.aiOnline, quiet: row.quiet === true || quietRecords.has(row.id),
     ...lessonCount(row), summaryBusy: !!useAfter.getState().summaryBusy[row.id],
   });
 }

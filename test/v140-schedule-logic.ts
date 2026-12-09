@@ -48,7 +48,7 @@ ok('下一节：凌晨课、过了午夜还没下课的课', () => {
 
 ok('课后总结：过了午夜才下课的课，第二天下课 15 分钟后记在开课那天', () => {
   const s = slot({ id: 'f', studentId: 'a', day: 4, date: '2026-10-02', start: 23, len: 2 });
-  const data = { lessons: [], attempts: [] } as unknown as Parameters<typeof dueLessons>[3];
+  const data = { lessons: [], attempts: [], files: [{ studentId: 'a', kind: 'board', at: new Date(2026, 9, 23, 23, 30).toISOString() }] } as unknown as Parameters<typeof dueLessons>[3];
   assert.deepEqual(dueLessons(new Date(2026, 9, 23, 23, 59), [s], [S('a', '俊宇')], data, new Set()), [], '还在上');
   assert.deepEqual(dueLessons(new Date(2026, 9, 24, 1, 5), [s], [S('a', '俊宇')], data, new Set()), [], '刚下课不到 15 分钟');
   const due = dueLessons(new Date(2026, 9, 24, 1, 20), [s], [S('a', '俊宇')], data, new Set());

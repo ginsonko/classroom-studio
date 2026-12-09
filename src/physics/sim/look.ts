@@ -221,7 +221,9 @@ function own(d: SD, o: PhysObj, opts: LookOpts) {
       for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
         const x = ox + i * step, y = oy + j * step;
         if (o.kind === 'field-b-in') { ctx.beginPath(); ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s); ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s); ctx.stroke(); }
-        else { ctx.beginPath(); ctx.arc(x, y, s * 1.1, 0, Math.PI * 2); ctx.stroke(); dot(ctx, x, y, s * 0.35, col); }
+        // 和板书器材一致：默认粗实心 ·，勾了「带外圆圈」才画 ⊙
+        else if (o.props.circle === true) { ctx.beginPath(); ctx.arc(x, y, s * 1.1, 0, Math.PI * 2); ctx.stroke(); dot(ctx, x, y, s * 0.35, col); }
+        else dot(ctx, x, y, s * 0.5, col);
       }
       ctx.restore();
       drawSym(ctx, 'B', hw - 0.02, -hh + 0.022, 0.02, d.color('blue'), 'center', d.paper);

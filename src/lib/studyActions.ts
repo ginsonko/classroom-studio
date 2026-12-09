@@ -15,14 +15,21 @@ export type DocOut = { out: string[]; errors: string[] };
 export const dayKey = (iso: string | number = Date.now()) => { const d = new Date(iso), p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 
 /** 某天的课后总结：当天作答 + 笔记 + 知识网络里的前置薄弱点 → AI（没配置就用规则模板） */
-export async function buildLessonNote(o: { studentId: string; name: string; date: string; topic: string; minutes?: number; notes?: string; homework?: string; id?: string; groupId?: string }): Promise<{ note: LessonNote; warning?: string }> {
+export async function buildLessonNote(o: { studentId: string; name: string; date: string; topic: string; minutes?: number; notes?: string; homework?: string; id?: string; groupId?: string; analysisAt?: string; textModel?: string }): Promise<{ note: LessonNote; warning?: string }> {
   const data = useStudy.getState().data, qs = new Map(data.questions.map((q) => [q.id, q]));
   const todays = data.attempts.filter((a) => a.studentId === o.studentId && dayKey(a.at) === o.date && qs.has(a.questionId)).map((a) => ({ a, q: qs.get(a.questionId)! }));
   const bad = [...new Set(todays.filter((x) => x.a.result !== 'right').flatMap((x) => x.q.points))];
   const subject = subjectOfStudent(o.studentId);
   const roots = traceBack(bad, nodeInfo(o.studentId, data, learningOf(o.studentId, subject), subject)).filter((r) => !bad.includes(r.key)).slice(0, 3).map(rootText);
   // 这天的课堂精析（AI 听了课堂录像写进档案的）也给写总结的模型看
-  const fine = (data.notes ?? []).filter((n) => n.studentId === o.studentId && n.kind === 'teacher' && !n.todo && dayKey(n.at) === o.date && /^课堂(精析|录像小结)（/.test(n.text)).map((n) => n.text.slice(0, 1500));
+  // 重分析显式传来最新正文时，不混入旧版本；普通生成只使用仍有效的归档分析。
+  const seenRecords = new Set<string>();
+  const latestSorts = [...(data.sorts ?? [])].reverse().filter(s => {
+    if (s.undone || !s.recordId || !s.studentIds.includes(o.studentId) || (s.date ?? dayKey(s.at)) !== o.date || seenRecords.has(s.recordId)) return false;
+    seenRecords.add(s.recordId); return true;
+  });
+  const activeNotes = new Set(latestSorts.flatMap(s => s.notes));
+  const fine = o.analysisAt && o.notes ? [] : (data.notes ?? []).filter((n) => n.studentId === o.studentId && n.kind === 'teacher' && !n.todo && (activeNotes.size ? activeNotes.has(n.id) : dayKey(n.at) === o.date) && /^课堂(精析|录像小结)（/.test(n.text)).sort((a, b) => b.at.localeCompare(a.at)).map((n) => n.text.slice(0, 6000));
   // 1.7.0：这节课的备课、录像里认出来的题（含老师讲的例题）、上节课一句话，一起给写总结的模型
   const prep = (data.preps ?? []).filter((p) => p.studentId === o.studentId && p.date === o.date).sort((a, b) => b.at.localeCompare(a.at))[0];
   const covered = coveredOn(o.studentId, o.date);
@@ -31,11 +38,14 @@ export async function buildLessonNote(o: { studentId: string; name: string; date
   const coveredForAi = covered.map((x) => (x.point ? x.point + '：' : '') + (x.stem || x.tag)).filter(Boolean);
   const coveredForShow = coveredLabels(covered);
   const input = { student: o.name, topic: o.topic, minutes: o.minutes, attempts: todays, notes: [o.notes ?? '', ...fine].filter((x) => x.trim()).join('\n\n'), homework: o.homework ?? '', roots, subject, ...(prep ? { prep: prepText(prep) } : {}), covered: coveredForAi, ...(last ? { last: oneLineOf(last) } : {}) };
-  const base = { id: o.id ?? sid(), studentId: o.studentId, subject, date: o.date, at: nowIso(), topic: o.topic, minutes: o.minutes, homework: o.homework || undefined, ...(o.groupId ? { groupId: o.groupId } : {}), ...(coveredForShow.length ? { covered: coveredForShow.slice(0, 12) } : {}) };
+  const base = { analysisAt: o.analysisAt, id: o.id ?? sid(), studentId: o.studentId, subject, date: o.date, at: nowIso(), topic: o.topic, minutes: o.minutes, homework: o.homework || undefined, ...(o.groupId ? { groupId: o.groupId } : {}), ...(coveredForShow.length ? { covered: coveredForShow.slice(0, 12) } : {}) };
   try {
     const cfg = await aiConfig();
-    const r = online(cfg) ? await lessonByAi(input) : lessonByRules(input);
-    return { note: { ...base, ...r, via: online(cfg) ? 'ai' : 'rules' } };
+    const settings = await host.call<{ analysisTextModel?: string }>('settings').catch(() => ({} as { analysisTextModel?: string }));
+    const model = o.textModel || settings.analysisTextModel || cfg?.model;
+    const enabled = online(cfg && { ...cfg, model: model || '' });
+    const r = enabled ? await lessonByAi(input, model) : lessonByRules(input);
+    return { note: { ...base, ...r, via: enabled ? 'ai' : 'rules' } };
   } catch (e) {
     return { note: { ...base, ...lessonByRules(input), via: 'rules' }, warning: (e as Error).message + '。已改用规则模板生成，可以直接编辑。' };
   }
@@ -79,8 +89,9 @@ export function saveLesson(n: LessonNote) {
 export async function lessonDocument(n: LessonNote, name: string, formats: string[]): Promise<DocOut> {
   saveLesson(n);
   // 1.7.0 导出的是家长版：只留家长需要的部分，每块不同版式、插画式背景（长图在微信里直接看）
-  const r = await host.call<DocOut>('study.document', { kind: 'lesson', title: `${name}-${n.date}-课后反馈`, markdown: parentMarkdown(n, name, familyOf(n.subject)), formats });
-  useStudy.getState().update((d) => ({ ...d, lessons: d.lessons.map((l) => (l.id === n.id ? { ...l, files: [...(l.files ?? []), ...r.out] } : l)) }));
+  const r = await host.call<DocOut>('study.document', { kind: 'lesson', title: `${name}-${n.date}-课后反馈-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, markdown: parentMarkdown(n, name, familyOf(n.subject)), formats });
+  // 导出期间老师可能改了评语；旧版本的图不能追加到新版本总结上。
+  useStudy.getState().update((d) => ({ ...d, lessons: d.lessons.map((l) => (l.id === n.id && l.at === n.at && l.parent === n.parent && l.topic === n.topic ? { ...l, files: [...(l.files ?? []), ...r.out] } : l)) }));
   return r;
 }
 

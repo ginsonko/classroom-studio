@@ -133,11 +133,17 @@ class Recording {
   return out;
  }
  /** 给 recording.json 补字段（下课分析的结果） */
+ async analysisCache(rid,input){
+  const item=(await this.list()).find(x=>x.id===rid);if(!item)throw Error('找不到这段录像');
+  // 和元信息写入串行，避免同一个缓存文件被并发替换。
+  const task=this.metaQueue.then(()=>require('./analysis-cache.cjs').analysisCache(item.folder,input));
+  this.metaQueue=task.catch(()=>{});return task;
+ }
  async patchMeta(rid,patch){
   const item=(await this.list()).find(x=>x.id===rid);if(!item)throw new Error('找不到这段录像');
   if(!patch||typeof patch!=='object')return true;
-  // 渲染进程只能改这两项：录像分析结果、下课后流水线（板书、课后总结）
-  const p={};if('analysis' in patch)p.analysis=patch.analysis??null;if('after' in patch)p.after=patch.after&&typeof patch.after==='object'?patch.after:null;
+  // 渲染进程仅可补分析、课后流水线和空录标记；不接受文件路径或录像身份变更。
+  const p={};if(typeof patch.quiet==='boolean'){p.quiet=patch.quiet;if(this.current?.id===rid)this.current.quiet=patch.quiet;}if('analysis' in patch)p.analysis=patch.analysis??null;if('after' in patch)p.after=patch.after&&typeof patch.after==='object'?patch.after:null;
   if(Object.keys(p).length)await this.mergeMeta(item.folder,p);return true;
  }
  /** 改 recording.json 的几个字段。读和写都排进同一个队列：下课分析、微信分段、语音转写可能同时在写，免得互相覆盖 */

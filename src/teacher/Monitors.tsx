@@ -1,14 +1,15 @@
-import { useState } from 'react';
-import { AppWindow, ChevronLeft, ChevronRight, Columns2, Eye, EyeOff, MonitorUp, Plus, Radio, Scissors, ScrollText, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AppWindow, ChevronLeft, ChevronRight, Columns2, Crop, Eye, EyeOff, MonitorUp, Plus, Radio, Scissors, ScrollText, X } from 'lucide-react';
 import { isLong } from '../lib/longBoard';
 import { longWheel } from '../stage/longNav';
 import { stepView, useStore } from '../lib/store';
 import { BASE, deskOrder, pageLabel } from '../lib/desk';
 import { Desk } from '../stage/Desk';
+import { SplitQuickMenu } from '../stage/DeskControls';
 import { readDroppedFiles, useLib } from '../lib/useLib';
 import { openMaterial, reportMaterialError } from '../doc/actions';
 import { Stage } from '../stage/Stage';
-import { pasteToBoard, snipToBoard } from '../ink/pasteImage';
+import { canPasteDirectly, pasteToBoard, snipToBoard, togglePageCrop, usePageCrop } from '../ink/pasteImage';
 
 /** PGM：学生此刻看到的画面（矢量同源渲染，不是截图），老师也可以直接在上面写 */
 export function PgmMonitor({ onOpenStudent }: { onOpenStudent: () => void }) {
@@ -62,7 +63,17 @@ function DeskTabs() {
   const desk = useStore((s) => s.desk);
   const pgm = useStore((s) => s.pgm);
   const pgmMat = useStore((s) => s.pgmMat);
+  const splitView = useStore((s) => s.splitView);
   const limit = useStore((s) => s.deskLimit);
+  const cropActive = usePageCrop((s) => s.active);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const splitWrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!splitOpen) return;
+    const h = (e: PointerEvent) => { if (!splitWrap.current?.contains(e.target as Node)) setSplitOpen(false); };
+    window.addEventListener('pointerdown', h);
+    return () => window.removeEventListener('pointerdown', h);
+  }, [splitOpen]);
   const st = () => useStore.getState();
   const list = deskOrder(desk.map((w) => (w.id === pgmMat.id ? { ...w, mat: pgmMat, view: pgm } : w)));
   const docs = desk.filter((w) => w.id !== BASE).length;
@@ -83,9 +94,14 @@ function DeskTabs() {
     <div className="dtabs-acts">
       <button className="dtabs-act" onClick={() => st().newBoard()} data-tip="再开一块空白黑板"><Plus size={12} />黑板</button>
       <button className="dtabs-act" data-guide="long-board" onClick={() => st().toBoard(true)} data-tip="长黑板：回到上次那块（板书都还在），没有就新开一块；已经在长黑板上再点一次是新开一块"><ScrollText size={12} />长黑板</button>
-      <button className="dtabs-act" onClick={() => void snipToBoard().catch((e) => reportMaterialError(e, '截屏', 'student'))} data-tip="框选屏幕上任意区域贴到黑板。也可以用微信 / QQ 截图后直接 Ctrl+V"><Scissors size={12} />截屏</button>
-      {cur && cur.id !== BASE && <button className="dtabs-act" onClick={() => st().setWin(cur.id, { mode: cur.mode === 'normal' ? 'max' : 'normal' })} data-tip="当前课件在「占满画面」和「浮在黑板上的窗口」之间切换"><AppWindow size={12} />{cur.mode === 'normal' ? '占满' : '窗口'}</button>}
-      <button className="dtabs-act" disabled={docs < 2} onClick={() => st().tileWins()} data-tip={docs < 2 ? '打开两个以上课件后可以并排' : '当前课件和最近用过的课件并排（最多 4 个）'}><Columns2 size={12} />并排</button>
+      <button className="dtabs-act" onClick={() => void snipToBoard().catch((e) => reportMaterialError(e, '截屏', 'student'))} data-tip="框选屏幕上任意区域直接贴到当前课件页或黑板。也可以用微信 / QQ 截图后直接 Ctrl+V"><Scissors size={12} />截屏</button>
+      {canPasteDirectly(pgmMat.kind) && <button className={'dtabs-act' + (cropActive ? ' on' : '')} data-qa="teacher-crop-btn" onClick={() => togglePageCrop()} data-tip="页内无闪框选复制图块 (Ctrl+Shift+C)：在当前页拉框复制，翻页后按 Ctrl+V 直接贴上"><Crop size={12} />框选复制</button>}
+      <div className="dtabs-split-wrap" ref={splitWrap}>
+        <button className={'dtabs-act' + (splitView || splitOpen ? ' on' : '')} data-qa="teacher-split-btn" onClick={() => setSplitOpen((o) => !o)} data-tip="左右分屏：课件+黑板 / 双课件并排 / 同课件双页对照"><Columns2 size={12} />{splitView ? '分屏中' : '分屏'}</button>
+        {splitOpen && <SplitQuickMenu onClose={() => setSplitOpen(false)} className="from-top" />}
+      </div>
+      {cur && cur.id !== BASE && !splitView && <button className="dtabs-act" onClick={() => st().setWin(cur.id, { mode: cur.mode === 'normal' ? 'max' : 'normal' })} data-tip="当前课件在「占满画面」和「浮在黑板上的窗口」之间切换"><AppWindow size={12} />{cur.mode === 'normal' ? '占满' : '窗口'}</button>}
+      <button className="dtabs-act" disabled={docs < 2} onClick={() => st().tileWins()} data-tip={docs < 2 ? '打开两个以上课件后可以并排窗口' : '当前课件和最近用过的课件并排为浮动窗口（最多 4 个）'}><Columns2 size={12} />多窗</button>
       <select className="dtabs-limit" value={limit} onChange={(e) => st().setShared({ deskLimit: Number(e.target.value) })} data-tip="学生画面最多同时打开几个课件（不含黑板），超过时自动关掉最久没用的">
         {[...new Set([5, 10, 15, 20, 30, limit])].filter((n) => n > 0).sort((a, b) => a - b).map((n) => <option key={n} value={n}>最多 {n} 个</option>)}
         <option value={0}>不限数量</option>

@@ -251,10 +251,55 @@ export function rememberMaterial(mat: Material) {
 
 export function clearPrepared() { prepared.clear(); }
 
-// ── PPT 分步：分步画面在后台生成；已有缓存时打开就带上，第一次打开的稍后补进正在显示的课件 ──
+// ── PPT 分步与渐进式逐页就绪通知 ──────────────────────────────────
 type StepsListener = (id: string, apply: (m: Material) => Material) => void;
 const stepsListeners = new Set<StepsListener>();
 export function onStepsReady(fn: StepsListener) { stepsListeners.add(fn); return () => { stepsListeners.delete(fn); }; }
+
+type DocPageListener = (sourcePath: string, index: number, apply: (m: Material) => Material, allReady: boolean) => void;
+const docPageListeners = new Set<DocPageListener>();
+export function onDocPageReady(fn: DocPageListener) { docPageListeners.add(fn); return () => { docPageListeners.delete(fn); }; }
+
+type DocCachedListener = (path: string) => void;
+const docCachedListeners = new Set<DocCachedListener>();
+export function onDocCached(fn: DocCachedListener) { docCachedListeners.add(fn); return () => { docCachedListeners.delete(fn); }; }
+function emitDocCached(path: string) { for (const fn of docCachedListeners) fn(normalizePath(path)); }
+
+// 监听主进程推送的 PPT 逐页导出完成事件，无缝替换未就绪骨架页，不改动课件 ID 与当前页笔迹
+if (host.electron) {
+  host.onEvent((e) => {
+    if (e?.type !== 'docPageReady' || typeof e.path !== 'string' || !Number.isInteger(e.index)) return;
+    const targetPath = normalizePath(e.path);
+    const idx: number = e.index;
+    const srcUrl: string = (typeof e.url === 'string' && e.url) ? e.url : (e.image?.path ? assetUrl(e.image.path) : '');
+    if (!srcUrl) return;
+    let becameAllReady = false;
+    let finishedMat: Material | null = null;
+    const apply = (m: Material): Material => {
+      if (normalizePath(m.src?.path || m.path || '') !== targetPath) return m;
+      if (idx < 0 || idx >= m.pages.length) return m;
+      const prev = m.pages[idx];
+      if (prev && !prev.pending && prev.src === srcUrl) return m;
+      const pages = m.pages.slice();
+      pages[idx] = { ...prev, src: srcUrl, w: Number(e.image?.w) || prev?.w || 1600, h: Number(e.image?.h) || prev?.h || 900, pending: false };
+      const allReady = pages.every((p) => !p.pending && !!(p.src || p.doc));
+      const next: Material = { ...m, pages, src: m.src ? { ...m.src, status: allReady ? 'ready' : 'converting' } : m.src };
+      if (allReady && m.src?.status === 'converting') { becameAllReady = true; finishedMat = next; }
+      return next;
+    };
+    for (const [k, m] of prepared.entries()) {
+      const updated = apply(m);
+      if (updated !== m) prepared.set(k, updated);
+    }
+    const allDone = !!e.manifestReady;
+    for (const fn of docPageListeners) fn(targetPath, idx, apply, allDone);
+    if (allDone && host.role === 'teacher') {
+      emitDocCached(targetPath);
+      const readyMat = finishedMat ?? [...prepared.values()].find((m) => normalizePath(m.src?.path || m.path || '') === targetPath) ?? null;
+      if (readyMat && /\.pptx$/i.test(targetPath)) void stepsFor(readyMat, targetPath);
+    }
+  });
+}
 
 async function stepsFor(mat: Material, path: string): Promise<Material> {
   if (!host.electron || !/\.pptx$/i.test(path)) return mat;
@@ -270,11 +315,23 @@ async function stepsFor(mat: Material, path: string): Promise<Material> {
   return mat;
 }
 
-/** 只有真实内容准备成功才返回，调用者不得在 await 前替换旧课堂内容。 */
-export async function prepareMaterial(f: FileEntry, onProgress?: (p: ConvertProgress) => void): Promise<Material> {
+export interface PrepareMaterialOptions {
+  /** 极速模式兜底：绕过本机 Office COM，直接用内置离屏排版秒开 */
+  fast?: boolean;
+  /** 是否启用 PPT 边转边看（默认前台非 fast 打开时开启） */
+  progressive?: boolean;
+}
+
+/** 只有真实内容（或 PPT 边转边看首屏）准备成功才返回，调用者不得在 await 前替换旧课堂内容。 */
+export async function prepareMaterial(f: FileEntry, onProgress?: (p: ConvertProgress) => void, opts?: PrepareMaterialOptions): Promise<Material> {
   if (!f.path) { await loadDocs(); return materialFor(f); }
-  const ready = prepared.get(f.id); if (ready) return ready;
-  const pending = preparing.get(f.id); if (pending) return pending;
+  const isFast = !!opts?.fast;
+  if (!isFast) {
+    const ready = prepared.get(f.id);
+    if (ready) return ready;
+  }
+  const prepKey = isFast ? `${f.id}::fast` : f.id;
+  const pending = preparing.get(prepKey); if (pending) return pending;
   const task = (async () => {
     const path = f.path!;
     if (host.electron && !/^(https?|plugin):/i.test(path) && !await host.exists(path)) throw new Error('找不到原文件，可能已经移动或删除。请刷新目录后重新选择。');
@@ -285,16 +342,24 @@ export async function prepareMaterial(f: FileEntry, onProgress?: (p: ConvertProg
       await pdfRaster(path, 0, 640); // 坏页/无权限在准备阶段失败，不把旧学生画面顶掉
       mat = { ...base, pages, total: pages.length, src: { path, render: 'pdf', pdf: path, status: 'ready' } };
     } else if (f.kind === 'word' || f.kind === 'slides') {
-      const result = await host.convert(path, onProgress);
+      const progressive = opts?.progressive ?? (!isFast && f.kind === 'slides');
+      const result = await host.convert(path, onProgress, { priority: 'high', progressive, fast: isFast });
       let pages: PageInfo[];
       if (result.render === 'pdf' && result.pdf) {
         pages = await pdfPages(result.pdf); await pdfRaster(result.pdf, 0, 640);
       } else if (result.render === 'images' && result.images?.length) {
-        pages = result.images.map((x) => ({ src: assetUrl(x.path), w: x.w, h: x.h }));
-        await imageSize(pages[0].src!);
+        pages = result.images.map((x) => (x.pending || !x.path)
+          ? { w: x.w || 1600, h: x.h || 900, pending: true }
+          : { src: assetUrl(x.path), w: x.w || 1600, h: x.h || 900 });
+        const firstReady = pages.find((p) => p.src);
+        if (firstReady?.src) await imageSize(firstReady.src);
       } else throw new Error('转换器没有返回可以显示的页面，请重试或先另存为 PDF。');
-      mat = { ...base, pages, total: pages.length, src: { path, render: result.render, pdf: result.pdf, status: 'ready' } };
-      if (f.kind === 'slides') mat = await stepsFor(mat, path);
+      const isPartial = !!result.partial || pages.some((p) => p.pending);
+      mat = { ...base, pages, total: pages.length, src: { path, render: result.render, pdf: result.pdf, status: isPartial ? 'converting' : 'ready' } };
+      if (!isPartial && !result.fast) {
+        emitDocCached(path);
+        if (f.kind === 'slides') mat = await stepsFor(mat, path);
+      }
     } else if (f.kind === 'image') {
       const src = assetUrl(path), dims = await imageSize(src);
       mat = { ...base, pages: [{ src, ...dims }], total: 1, src: { path, render: 'image', status: 'ready' } };
@@ -306,10 +371,12 @@ export async function prepareMaterial(f: FileEntry, onProgress?: (p: ConvertProg
     } else if (f.kind === 'flash') throw new Error('Flash 课件尚未接入兼容播放器。请先使用视频、HTML 或 PDF 版本。');
     else if (f.kind === 'archive') throw new Error('请先在资源管理器中解压，再把里面的课件或文件夹拖入。原压缩包不会被改动。');
     else throw new Error('这种课件目前不能直接显示。');
-    return rememberMaterial(mat);
+    // 极速兜底结果仅在尚无正式缓存时暂存，后续正式转换完成仍可覆盖为高清原版
+    if (!isFast || !prepared.has(mat.id)) rememberMaterial(mat);
+    return mat;
   })();
-  preparing.set(f.id, task);
-  try { return await task; } finally { preparing.delete(f.id); }
+  preparing.set(prepKey, task);
+  try { return await task; } finally { preparing.delete(prepKey); }
 }
 
 export function mediaSize(url: string, kind: 'video' | 'audio'): Promise<{ w: number; h: number }> {

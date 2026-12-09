@@ -10,7 +10,7 @@ import { DocPage } from '../doc/DocPage';
 import { analyseSlides } from '../doc/pdf';
 import { clampRegion, intersect, type Rect } from '../doc/geometry';
 import { regionMaterial } from '../doc/region';
-import { cancelMaterialLoad, claimMaterialTarget, reportMaterialError, useMaterialLoad } from '../doc/actions';
+import { cancelMaterialLoad, claimMaterialTarget, openMaterialFast, reportMaterialError, useMaterialLoad } from '../doc/actions';
 import '../styles/doc.css';
 
 const FITS: { id: FitMode; name: string; tip: string }[] = [
@@ -66,7 +66,7 @@ export function Reader() {
   };
 
   return <div className="reader">
-    {active && <div className={'material-status' + (active.error ? ' error' : '')} role="status"><span><b>{active.name}</b>{active.error || active.message}</span><button onClick={() => cancelMaterialLoad(active.target)}>{active.error ? '关闭' : '取消'}</button></div>}
+    {active && <div className={'material-status' + (active.error ? ' error' : '')} role="status"><span><b>{active.name}</b>{active.error || active.message}</span>{active.canFast && !active.error && <button className="ms-fast" data-qa="material-fast-open" disabled={active.fastLoading} onClick={() => void openMaterialFast()} title="无需等待本机 PowerPoint / Word，立即用内置极速排版先看内容">{active.fastLoading ? '极速打开中…' : '极速模式先看'}</button>}<button onClick={() => cancelMaterialLoad(active.target)}>{active.error ? '关闭' : '取消'}</button></div>}
     <div className="rd-bar">
       <span className="rd-private" data-tip="这里是你的私人阅读器，学生看不到"><EyeOff size={13} />老师</span>
       <span className="rd-title" title={mat.title}>{mat.title}</span>

@@ -25,19 +25,36 @@ try {
   [IO.Directory]::CreateDirectory($OutputDir)|Out-Null
   $slideWidth=[double]$presentation.PageSetup.SlideWidth;$slideHeight=[double]$presentation.PageSetup.SlideHeight
   $width=1600;$height=[int]($width*$slideHeight/$slideWidth);$count=$presentation.Slides.Count
+  # 边转边看：先立即输出总页数与尺寸元数据，让前端秒建完整页数占位骨架
+  if(!$TextOnly){
+    [Console]::Out.WriteLine('@@META '+(@{count=$count;width=$width;height=$height}|ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+  }
   $texts=New-Object System.Collections.Generic.List[object]
   for($i=1;$i -le $count;$i++){
     $slide=$presentation.Slides.Item($i)
-    if(!$TextOnly){$slide.Export((Join-Path $OutputDir ('slide-{0:D4}.png'-f $i)),'PNG',$width,$height)}
+    if(!$TextOnly){
+      $slideName=('slide-{0:D4}.png'-f $i)
+      $slide.Export((Join-Path $OutputDir $slideName),'PNG',$width,$height)
+      # 每导出一页立即流式通知主进程推送给渲染端
+      [Console]::Out.WriteLine('@@SLIDE '+(@{index=($i-1);file=$slideName}|ConvertTo-Json -Compress))
+      [Console]::Out.Flush()
+    }
     $items=@();foreach($shape in $slide.Shapes){foreach($l in (ShapeLines $shape)){$t=($l.t -replace "[`r`n`v]+"," ").Trim();if($t){$items+=[pscustomobject]@{t=$(if($t.Length -gt 200){$t.Substring(0,200)}else{$t});y=[math]::Round([math]::Max(0.0,[math]::Min(1.0,[double]$l.top/$slideHeight)),3);left=$l.left}}}}
     $sorted=@($items|Sort-Object y,left|Select-Object -First 80|ForEach-Object{[pscustomobject]@{t=$_.t;y=$_.y}})
     $texts.Add([object[]]$sorted)
     [Runtime.InteropServices.Marshal]::ReleaseComObject($slide)|Out-Null
   }
-  [IO.File]::WriteAllText((Join-Path $OutputDir 'texts.json'),(ConvertTo-Json -InputObject $texts.ToArray() -Compress -Depth 5),[Text.UTF8Encoding]::new($false))
+  # 原子落盘 texts.json 与 manifest.json，避免并发读取到半截文件，100% 兼容原有缓存秒开
+  $utf8NoBom=[Text.UTF8Encoding]::new($false)
+  $textsTmp=Join-Path $OutputDir ('texts.json.'+[guid]::NewGuid().ToString('N')+'.tmp')
+  [IO.File]::WriteAllText($textsTmp,(ConvertTo-Json -InputObject $texts.ToArray() -Compress -Depth 5),$utf8NoBom)
+  [IO.File]::Copy($textsTmp,(Join-Path $OutputDir 'texts.json'),$true);[IO.File]::Delete($textsTmp)
   if(!$TextOnly){
     $manifest=@{count=$count;aspect=$slideWidth/$slideHeight;mode='static';width=$width;height=$height}
-    [IO.File]::WriteAllText((Join-Path $OutputDir 'manifest.json'),($manifest|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+    $manTmp=Join-Path $OutputDir ('manifest.json.'+[guid]::NewGuid().ToString('N')+'.tmp')
+    [IO.File]::WriteAllText($manTmp,($manifest|ConvertTo-Json),$utf8NoBom)
+    [IO.File]::Copy($manTmp,(Join-Path $OutputDir 'manifest.json'),$true);[IO.File]::Delete($manTmp)
   }
   Write-Output ('Exported {0} slides'-f $count)
 } finally {

@@ -38,7 +38,7 @@ export const ai = {
   test: (model?: string, agentModel?: string) => host.call<{ ok: boolean; model: string; ms: number; reply: string; agent: { ok: boolean; model: string; ms?: number; message?: string } | null }>('ai.test', { model, agentModel: agentModel || localStorage.getItem('cs.agent.model.codex') || localStorage.getItem('cs.agent.model') || undefined }),
   screen: () => host.call<string>('ai.screen'),
   // feature 用于 AI 账本按用途分类。image / images 都是图片：学生画面 + 老师附上的照片、截图
-  chat: (messages: (Msg | AgentMsg)[], o: { image?: string; images?: string[]; json?: boolean; maxTokens?: number; temperature?: number; feature?: string; model?: string; timeout?: number; reqId?: string } = {}) => host.call<ChatResult>('ai.chat', { messages, ...o }),
+  chat: (messages: (Msg | AgentMsg)[], o: { image?: string; images?: string[]; json?: boolean; maxTokens?: number; temperature?: number; feature?: string; model?: string; timeout?: number; idleTimeout?: number; reqId?: string } = {}) => host.call<ChatResult>('ai.chat', { messages, ...o }),
   cancel: (reqId: string) => host.call<boolean>('ai.cancel', { reqId }),
 };
 

@@ -8,8 +8,8 @@ import type { RecordRow } from './recording';
 
 export type StepKey = 'save' | 'asr' | 'vision' | 'fine' | 'write' | 'summary' | 'board';
 export type StepState = 'done' | 'run' | 'wait' | 'skip' | 'off' | 'error';
-/** retry：这一步能单独重跑 / 现在就跑 */
-export interface Step { key: StepKey; name: string; state: StepState; text: string; pct?: number; retry?: 'asr' | 'analyze' | 'summary' }
+/** retry：这一步能单独重跑 / 现在就跑（asr_install 为一键下载缺失的语音组件） */
+export interface Step { key: StepKey; name: string; state: StepState; text: string; pct?: number; retry?: 'asr' | 'asr_install' | 'analyze' | 'summary' }
 export const STEP_NAME: Record<StepKey, string> = { save: '保存回放', asr: '语音转写', vision: '看画面', fine: '学情精析', write: '写入学情', summary: '课后总结', board: '保存板书' };
 
 /** 录像信息里记的下课后结果（板书、课后总结） */
@@ -21,7 +21,7 @@ export interface PipeCtx {
   settings: { transcribe?: boolean; autoAnalyze?: boolean };
   /** 课后总结、保存板书开没开（课后总结：设置里单独开了，或者 AI 自动处理开着且勾了课后总结） */
   summaryOn: boolean; boardOn: boolean;
-  asr: { installed: boolean; current: { id: string; pct: number } | null; queue: string[] } | null;
+  asr: { installed: boolean; installing?: boolean; installPct?: number; current: { id: string; pct: number } | null; queue: string[] } | null;
   /** 正在分析时的进度文字 */
   busy?: string;
   aiOnline: boolean;
@@ -55,7 +55,8 @@ export function pipeline(row: RecordRow, c: PipeCtx): Step[] {
   else if (t?.phase === 'running') a = mk('asr', 'run', '转写中');
   else if (t?.phase === 'error') a = mk('asr', 'error', t.error || '没转成文字', { retry: 'asr' });
   else if (c.settings.transcribe === false) a = mk('asr', 'off', '没开');
-  else if (!asr?.installed) a = mk('asr', 'skip', '没装语音组件');
+  else if (asr?.installing) a = mk('asr', 'run', '下载语音组件中', { pct: Math.round(asr.installPct ?? 0) });
+  else if (!asr?.installed) a = mk('asr', 'skip', '没装语音组件', { retry: 'asr_install' });
   else if (broken) a = mk('asr', 'skip', '回放没生成');
   else if (!saved) a = mk('asr', 'wait', '等回放');
   else a = mk('asr', 'skip', '没转写', { retry: 'asr' });
@@ -126,7 +127,7 @@ export const chipWorth = (steps: Step[]) => steps.some((s) => s.key !== 'save' &
 export function recordedLessons(rows: RecordRow[], students: Student[], data: Pick<StudyData, 'lessons'>, done: Set<string>, now: number, quiet: Set<string> = new Set()): DueLesson[] {
   const out: DueLesson[] = [], live = students.filter((s) => !s.archived);
   for (const r of rows) {
-    if (!r.studentId || !r.startedAt || !r.endedAt || LIVE.includes(r.phase) || quiet.has(r.id)) continue;
+    if (!r.studentId || !r.startedAt || !r.endedAt || !['complete', 'converting'].includes(r.phase) || r.quiet === true || quiet.has(r.id)) continue;
     if (durationOf(r) < MIN_SUMMARY || now - r.endedAt > 12 * 3600000 || now - r.endedAt < 0) continue;
     const st = live.find((s) => s.id === r.studentId);
     if (!st) continue;

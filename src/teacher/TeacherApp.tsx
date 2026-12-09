@@ -29,6 +29,7 @@ import { startAfterClass, useAfter } from '../lib/afterClass';
 import { startPrepWarm } from '../lib/prepWarm';
 import { LessonBrief } from './LessonBrief';
 import { AfterClassChip } from './AfterClassChip';
+import { AsrTopChip } from './AsrSetupBanner';
 import { AutoRecordCard } from './AutoRecordCard';
 import { ReplayPage } from './ReplayPage';
 import { installPaste } from '../ink/pasteImage';
@@ -268,6 +269,7 @@ function TopBar() {
       )}
       {status.phase==='recording' && <button className="tb-next" onClick={()=>void nextLesson()} data-tip="连堂课：这一节保存，马上开始录下一节（学生窗口和会议共享不用动）"><SkipForward size={13}/><span>下一节</span></button>}
       <AfterClassChip />
+      <AsrTopChip />
       <DeliverTopButton />
       {status.discarded&&now<status.discarded.until&&<button className="tb-job tb-drop" data-qa="short-drop" onClick={()=>void keepShort(status.discarded!.id)} data-tip={`不到 ${status.discarded.limit>=300?5:1} 分钟的录像不算上课：不生成回放、不算课次、不做 AI 分析，到时间只删这一段。设置在齿轮「窗口、录课与回放」里`}><Trash2 size={13}/><span>已丢弃短录像 · {Math.max(0,Math.ceil((status.discarded.until-now)/1000))} 秒内可</span><b>撤销</b></button>}
       {job && job.id!==chipId && <button className="tb-job" onClick={()=>set({page:'replay'})} data-tip={`「${job.title||'课堂回放'}」正在后台生成 MP4，不影响上课${(status.jobs?.length??0)>1?`；后面还有 ${status.jobs!.length-1} 段排队`:''}`}><Film size={13}/><span>回放生成中</span><b className="num">{Math.round((job.progress??0)*100)}%</b></button>}
@@ -386,7 +388,7 @@ function SavedNotice() {
 function Toasts() {
   const list = useToast((s) => s.list);
   if (!list.length) return null;
-  return <div className="toasts" role="status">{list.map((t) => <div key={t.id} className="toast"><span>{t.message}</span>{t.action && <button onClick={() => { t.action!.run(); dismiss(t.id); }}>{t.action.label}</button>}<button className="ghost" onClick={() => dismiss(t.id)} aria-label="关闭提示">×</button></div>)}</div>;
+  return <div className="toasts" role="status">{list.map((t) => <div key={t.id} className="toast"><span>{t.message}</span>{t.actions?.map((a, i) => <button key={i} onClick={() => { a.run(); dismiss(t.id); }}>{a.label}</button>)}{t.action && <button onClick={() => { t.action!.run(); dismiss(t.id); }}>{t.action.label}</button>}<button className="ghost" onClick={() => dismiss(t.id)} aria-label="关闭提示">×</button></div>)}</div>;
 }
 
 /** 学生拿着笔时在顶栏常驻提示；浮层被隐藏时也能一键收回 */

@@ -177,10 +177,10 @@ const analysisCalls = () => requests.filter((r) => JSON.stringify(r.messages).in
   };
   const f1 = await makeRec('rec-1', '电磁感应');
   const rec = await T(`const r=await Q.recordAnalysis.analyzeRecording('rec-1');return r&&{id:r.id,q:r.questions,a:r.attempts,n:r.notes,map:r.map,recordId:r.recordId,lines:r.lines}`);
-  // 1.7.0：按换页 / 补帧全看，不再固定 12 张；每批最多 6 张
+  // 1.9.0：按换页 / 补帧全看，每批最多 4 张降低单次推理负载。
   const nImg = analysisCalls().reduce((n, r) => n + r.messages.at(-1).content.filter((p) => p.type === 'image_url').length, 0);
-  assert.ok(nImg >= 1 && analysisCalls().length === Math.ceil(nImg / 6), `${nImg} 张画面分 ${analysisCalls().length} 批`);
-  for (const r of analysisCalls()) { assert.equal(r.model, 'fake-vision'); assert.ok(r.messages.at(-1).content.filter((p) => p.type === 'image_url').length <= 6); }
+  assert.ok(nImg >= 1 && analysisCalls().length === Math.ceil(nImg / 4), `${nImg} 张画面分 ${analysisCalls().length} 批`);
+  for (const r of analysisCalls()) { assert.equal(r.model, 'fake-vision'); assert.ok(r.messages.at(-1).content.filter((p) => p.type === 'image_url').length <= 4); }
   assert.match(JSON.stringify(analysisCalls()[0].messages), /电磁感应课件/, '时间线一起发给模型');
   assert.equal(rec.recordId, 'rec-1');
   assert.equal(rec.q.length, 1, '两批里同一道题只进一次');
@@ -219,7 +219,7 @@ const analysisCalls = () => requests.filter((r) => JSON.stringify(r.messages).in
   const before = analysisCalls().length;
   api.recording.onSaved({ id: 'rec-2', title: '自动分析课', studentId: 'stu-a', path: '' });
   await until(() => JSON.parse(fs.readFileSync(path.join(recDir, '2026-01-01-rec-2', 'recording.json'), 'utf8')).analysis?.sortId, 60000, '自动分析完成');
-  assert.equal(analysisCalls().length - before, Math.ceil(nImg / 6), '同一条时间线，批数和第一次一样');
+  assert.equal(analysisCalls().length - before, Math.ceil(nImg / 4), '同一条时间线，批数和第一次一样');
   await T(`await Q.host.call('setSettings',{autoAnalyze:false});return true`);
   await makeRec('rec-3', '不分析的课');
   const before3 = analysisCalls().length;

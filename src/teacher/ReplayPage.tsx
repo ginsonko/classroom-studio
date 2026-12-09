@@ -1,3 +1,6 @@
+import { AnalysisModels } from './AnalysisModels';
+import { FullAnalysis } from './FullAnalysis';
+import { quietRecords } from '../lib/recordAnalysis';
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Clapperboard, FolderOpen, HardDrive, Loader2, PackageCheck, Play, RotateCcw, Sparkles, Trash2, FolderInput, Undo2, Scissors, MessageSquareText, Search, X } from 'lucide-react';
 import { openDeliverDrawer } from './AfterClassDeliver';
@@ -10,7 +13,8 @@ import { analyzeRecording, useRecordAnalysis } from '../lib/recordAnalysis';
 import { undoSort } from '../lib/sort';
 import { useStudy } from '../lib/studyStore';
 import { toast } from '../lib/toast';
-import { asrApi, useAsr, WHO_NAME, type TranscriptHit } from '../lib/asr';
+import { asrApi, formatAsrProgress, startAsrInstall, useAsr, WHO_NAME, type TranscriptHit } from '../lib/asr';
+import { AsrReplayCard } from './AsrSetupBanner';
 import { TranscriptView } from './TranscriptView';
 import { PendingChecks } from './PendingChecks';
 import '../styles/replay.css';
@@ -28,6 +32,8 @@ function Analysis({ r, busy, reload, onSeek }: { r: RecordRow; busy?: string; re
   return <div className={'rp-an' + (undone ? ' off' : '')} data-qa="rp-analysis">
     <span><Sparkles size={12} />{a.voice ? `AI 听了 ${a.voice} 句原话、看了 ${a.frames} 张画面` : `AI 看了 ${a.frames} 张画面`}{bits.length ? '：' + bits.join('、') : ''}{undone ? '（已撤销）' : ''}</span>
     {!undone && sortId && <button className="rp-an-undo" data-qa="rp-analysis-undo" onClick={() => { undoSort(sortId); reload(); }}><Undo2 size={12} />撤销</button>}
+    <FullAnalysis record={r} onSeek={onSeek} />
+    <small>看画面：{a.visionModel || "历史未记录"} · 精析：{a.textModel || "历史未记录"}{a.elapsedMs !== undefined && ` · ${Math.round(a.elapsedMs / 1000)} 秒`}</small>
     {a.summary && <small>{a.summary}</small>}
     {a.fineSkip && a.fineSkip !== '没开课后语音转写' && !undone && <small className="rp-an-skip" data-qa="rp-fine-skip">没听课堂原话：{a.fineSkip}{/还没有|没转|还没转完/.test(a.fineSkip) ? '。转好文字后点「重新分析」，AI 能听着原话逐题判断' : ''}</small>}
     {!undone && sortId && <PendingChecks recordId={sortId} onSeek={onSeek} />}
@@ -53,12 +59,17 @@ function Voice({ r, open, toggle }: { r: RecordRow; open: boolean; toggle: () =>
   return null;
 }
 
-/** 手动转写：组件没装时提示去下载 */
+/** 手动转写：组件没装时提示一键下载；已在下载中则提示实时百分比 */
 async function transcribe(id: string) {
   const setup = useAsr.getState().state?.setup;
   if (setup && !setup.installed) {
     if (!setup.supported) { toast('这台电脑的系统暂时不支持本地语音转写'); return; }
-    toast(`要先下载语音组件（约 ${setup.mb} MB，只需一次），下好后这节课会自动转写`, { ms: 15000, action: { label: '下载', run: () => { void asrApi.install().then(() => useAsr.getState().load()); } } });
+    if (setup.phase === 'running') {
+      const p = formatAsrProgress(setup);
+      toast(`语音组件正在下载中（${p.pct}%${p.sizeText ? ' · ' + p.sizeText : ''}），装好后这节课会自动转写`, { ms: 6000 });
+      return;
+    }
+    toast(`要先下载语音组件（约 ${setup.mb} MB，只需一次），下好后这节课会自动转写`, { ms: 15000, action: { label: '下载', run: () => { void startAsrInstall().catch((e) => toast((e as Error).message)); } } });
     return;
   }
   await asrApi.transcribe(id);
@@ -74,6 +85,14 @@ export function ReplayPage() {
   const [q, setQ] = useState(''), [hits, setHits] = useState<TranscriptHit[] | null>(null);
   const asrState = useAsr((s) => s.state);
   const [who, setWho] = useState('all'), [pick, setPick] = useState<Set<string>>(new Set()), [err, setErr] = useState(''), [busy, setBusy] = useState('');
+  const focus = useRecordAnalysis(s => s.focus);
+  useEffect(() => {
+    if (!focus || !rows) return;
+    setWho('all');
+    if (focus.t !== undefined) { setOpen(focus.id); setSeek({ id: focus.id, t: focus.t, n: focus.n }); }
+    const timer = setTimeout(() => { const row = Array.from(document.querySelectorAll<HTMLElement>('[data-rid]')).find(x => x.dataset.rid === focus.id); row?.scrollIntoView({ block: 'center' }); const detail = row?.querySelector<HTMLDetailsElement>('[data-qa="full-analysis"]'); if (detail) detail.open = true; if (row) useRecordAnalysis.setState({ focus: undefined }); }, 100);
+    return () => clearTimeout(timer);
+  }, [focus, rows]);
   const students = useStore((s) => s.students);
   const status = useRecording((s) => s.status), rev = useRecording((s) => s.rev);
   const live = isLive(status.phase), jobs = status.jobs ?? [];
@@ -102,6 +121,8 @@ export function ReplayPage() {
     <header className="ags-head">
       <div className="ags-title"><Clapperboard size={20} /><h2>课堂回放</h2>{rows && <span className="sd-note">{rows.length} 段 · 共 {fmtBytes(info?.used)}</span>}</div>
     </header>
+    <AnalysisModels />
+    <AsrReplayCard />
     <div className="rp-body">
       {info && <section className={'rp-disk' + (info.systemDrive ? ' warn' : '')}>
         <HardDrive size={22} />
@@ -153,7 +174,9 @@ export function ReplayPage() {
             <div className="rp-acts">
               {r.phase === 'complete' && <button className="btn-cue" data-qa="rp-deliver" onClick={() => openDeliverDrawer({ recordId: r.id, studentId: r.studentId || undefined })} title="打开这堂课的统一交付袋：回放分段、课后总结长图、板书和作业一站式预览并拖进微信群"><PackageCheck size={14} />发家长</button>}
               {r.phase === 'complete' && <button className="sd-btn" onClick={() => openQuickPreview({ path: r.mp4, title: r.title || '课堂回放' })} title="原地弹窗快看回放（也可点右边文件夹用本地播放器打开）"><Play size={14} />预览</button>}
+              {r.quiet && <span className="analysis-refresh">疑似空录（未进发家长） <button onClick={() => void run(r.id, async () => { await host.call('recordPatch', { id: r.id, patch: { quiet: false } }); quietRecords.delete(r.id); useRecording.setState(s => ({ rev: s.rev + 1 })); await load(); })}>标记为正常课</button><button onClick={() => void del([r.id])}>删除空录</button></span>}
               {r.phase === 'complete' && !!stu && analyzing[r.id] === undefined && <button className="sd-btn" data-qa="rp-analyze" title="让 AI 看一遍录像：题目进收件箱、批改记作答、学习地图往前推、课堂小结记进档案" disabled={!!busy} onClick={() => void run(r.id, async () => { await analyzeRecording(r.id); await load(); })}><Sparkles size={14} />{r.analysis && !r.analysis.error ? '重新分析' : 'AI 分析'}</button>}
+              {r.analysis && r.phase === 'complete' && !!stu && analyzing[r.id] === undefined && <button className="sd-btn" disabled={!!busy} title="清除本节分析缓存，重新付费查看全部画面" onClick={() => void run(r.id, async () => { await analyzeRecording(r.id, { fresh: true }); await load(); })}>全量重看</button>}
               {r.phase === 'complete' && !r.splitting && !r.parts?.length && (m === null || m > 59) && <button className="sd-btn" data-qa="rp-split" title="微信发不了超过 1 小时的视频：切成长度相等、每段不到 1 小时的几段，原回放保留" disabled={!!busy} onClick={() => void run(r.id, async () => { const p = host.call('splitRecording', r.id); await new Promise((ok) => setTimeout(ok, 300)); await load(); await p; })}><Scissors size={14} />切成微信分段</button>}
               {r.phase === 'complete' && r.transcript?.phase !== 'done' && r.transcript?.phase !== 'running' && asrState?.current?.id !== r.id && !asrState?.queue.includes(r.id) && <button className="sd-btn" data-qa="rp-transcribe" title="在这台电脑上把这节课说的话转成文字（不联网、不花钱），回放时能看字幕、搜原话" disabled={!!busy} onClick={() => void run(r.id, () => transcribe(r.id))}><MessageSquareText size={14} />{r.transcript?.phase === 'error' ? '重新转写' : '转成文字'}</button>}
               {!recording && !conv && r.phase !== 'complete' && <button className="sd-btn" disabled={!!busy} onClick={() => void run(r.id, async () => { void host.call('recoverRecording', r.id).catch((e) => setErr(e.message)); await new Promise((ok) => setTimeout(ok, 300)); await load(); })}><RotateCcw size={14} />生成回放</button>}

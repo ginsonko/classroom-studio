@@ -2,7 +2,9 @@
 import {useStore,flushStore,publicState,inkKey} from './store';
 import {host} from './host';
 import {fileEntry,prepareMaterial} from './library';
-import {openMaterial} from '../doc/actions';
+import {openMaterial,openMaterialFast,useMaterialLoad} from '../doc/actions';
+import * as recentLogic from './recentLogic';
+import * as prepWarm from './prepWarm';
 import {bus} from './bus';
 import {useStudy,flushStudy} from './studyStore';
 import * as studyStore from './studyStore';
@@ -51,4 +53,4 @@ import * as experience from '../teacher/Experience170';
 import * as deliver from '../teacher/AfterClassDeliver';
 import * as quickPreview from '../ui/QuickPreview';
 const aiMods=async()=>({ai:await import('./ai'),manim:await import('./manim'),formula:await import('./formulaAi'),s3d:await import('../scene3d/material')});
-if(host.test)Object.assign(window,{__studioQA:{account,experience,deliver,quickPreview,showcase,useStore,flushStore,publicState,inkKey,host,fileEntry,prepareMaterial,openMaterial,bus,useStudy,flushStudy,studyStore,studyAi,studyLogic,useRun,useSkills,demos,aiMods,autopilot,catalog,useLib,refreshLibrary,importPaths,removeLoose,useRecording,paste,useToast,objects,withObject,qimport,paperLogic,plugins,schedule,attach,boardExport,longBoard,longNav,sort,sortLogic,guide,guideSteps,guideHits,assistant,assistantData,assistantTools,mapUpdate,recordAnalysis,classReset,studentFiles,autoRecord,afterClass,parentReport,prepRecord,recordingMod,lessonTools,toolbar:{useToolbar,setToolbar,applyPreset}}});
+if(host.test)Object.assign(window,{__studioQA:{account,experience,deliver,quickPreview,showcase,useStore,flushStore,publicState,inkKey,host,fileEntry,prepareMaterial,openMaterial,openMaterialFast,useMaterialLoad,recentLogic,prepWarm,bus,useStudy,flushStudy,studyStore,studyAi,studyLogic,useRun,useSkills,demos,aiMods,autopilot,catalog,useLib,refreshLibrary,importPaths,removeLoose,useRecording,paste,useToast,objects,withObject,qimport,paperLogic,plugins,schedule,attach,boardExport,longBoard,longNav,sort,sortLogic,guide,guideSteps,guideHits,assistant,assistantData,assistantTools,mapUpdate,recordAnalysis,classReset,studentFiles,autoRecord,afterClass,parentReport,prepRecord,recordingMod,lessonTools,toolbar:{useToolbar,setToolbar,applyPreset}}});

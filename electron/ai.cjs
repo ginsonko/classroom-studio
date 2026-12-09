@@ -10,6 +10,7 @@ const netRetry = require('./netRetry.cjs');
 
 const DEFAULT_BASE = 'https://api.yinziapi.top/v1';
 const SITE = 'https://yinziapi.top/';
+const { requestDeadline } = require('./ai-timeout.cjs');
 const TIMEOUT = 120000;
 const MAX_TIMEOUT = 15 * 60000;
 const modelCache = new Map();
@@ -137,16 +138,18 @@ function explain(status, body) {
 async function request(cfg, pathname, init = {}, timeout = TIMEOUT) {
   const key = readKey(cfg);
   if (!key) throw new Error('还没有填写 API Key：在 AI 面板右上角的「设置」里填写');
-  const { tier: tierId, signal, ...rest } = init;
+  const { tier: tierId, signal, idleTimeout, ...rest } = init;
   const url = cleanBase(cfg.baseUrl) + pathname;
   // 站点请求头（来源 + 档位）统一由 tier.siteHeaders 判断：我们站点和合作站带，第三方不带
   const scoped = tier.siteHeaders(url, tierId);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeout);
-  // 老师点了停止 / 关掉了面板：外面的 signal 一取消，这次请求立刻断开，也不再重试
-  const cancel = () => ctl.abort();
   if (signal?.aborted) throw netRetry.abortErrorOf();
-  signal?.addEventListener?.('abort', cancel, { once: true });
+  const idle = Number.isFinite(Number(idleTimeout)) && Number(idleTimeout) > 0 ? Math.min(MAX_TIMEOUT, Math.max(1000, Number(idleTimeout))) : 180000;
+  const deadline = requestDeadline(ctl, timeout, idle, signal);
+  // 非流式沿用总时限；只有请求流式时才用首包等待/持续接收的空闲时限。
+  let streaming = false;
+  try { streaming = JSON.parse(rest.body || '{}').stream === true; } catch { /* GET 没有请求体 */ }
+  if (!streaming) deadline.pauseIdle();
   const go = (extra) => fetch(url, { ...rest, signal: ctl.signal, headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', ...extra, ...(rest.headers || {}) } });
   try {
     const res = await tier.sendWithScopeFallback((extra) => go(extra), {
@@ -156,7 +159,8 @@ async function request(cfg, pathname, init = {}, timeout = TIMEOUT) {
     const rid = res.headers.get('x-oneapi-request-id') || res.headers.get('x-request-id') || '';
     const applied = res.headers.get(tier.APPLIED) || '';
     const tag = (j) => { if (j && typeof j === 'object') { if (rid) Object.defineProperty(j, '__rid', { value: rid, enumerable: false }); if (applied) Object.defineProperty(j, '__applied', { value: applied, enumerable: false }); } return j; };
-    if (res.ok && /event-stream/i.test(res.headers.get('content-type') || '')) return tag(await readStream(res));
+    if (res.ok && /event-stream/i.test(res.headers.get('content-type') || '')) { deadline.touch(); return tag(await readStream(res, deadline.touch)); }
+    deadline.pauseIdle();
     const text = await res.text();
     if (!res.ok) throw Object.assign(new Error(explain(res.status, text)), { status: res.status, body: text.slice(0, 2000) });
     let j;
@@ -164,16 +168,16 @@ async function request(cfg, pathname, init = {}, timeout = TIMEOUT) {
     return tag(j);
   } catch (e) {
     if (signal?.aborted) throw netRetry.abortErrorOf();
-    if (e && e.name === 'AbortError') throw new Error('AI 响应超时（' + Math.round(timeout / 1000) + ' 秒），可以换个更快的模型或稍后重试');
+    if (ctl.signal.aborted) throw new Error(deadline.reason() === 'idle' ? 'AI 空闲超时（连续 ' + Math.round(idle / 1000) + ' 秒没有收到数据），可重新分析继续' : 'AI 响应超时（' + Math.round(timeout / 1000) + ' 秒），可重新分析继续');
     if (e instanceof TypeError || /fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|ECONNABORTED|EAI_AGAIN|EPIPE|socket hang up|terminated|UND_ERR/i.test(String(e && (e.cause?.code || e.code || e.message)))) {
       throw Object.assign(new Error('连不上 AI 服务：' + (e.cause?.code || e.code || e.message) + '。请检查网络和接口地址'), { code: e.cause?.code || e.code || '' });
     }
     throw e;
-  } finally { clearTimeout(timer); signal?.removeEventListener?.('abort', cancel); }
+  } finally { deadline.clear(); }
 }
 
 /** 流式回复（SSE）拼回和非流式一样的结构：{ model, choices:[{ message, finish_reason }], usage } */
-async function readStream(res) {
+async function readStream(res, onChunk = () => {}) {
   const reader = res.body.getReader(), dec = new TextDecoder();
   let buf = '', content = '', finish = '', model = '', usage = null, failed = null, done = false;
   const take = (line) => {
@@ -191,13 +195,16 @@ async function readStream(res) {
       if (c.finish_reason) finish = c.finish_reason;
     }
   };
-  for (;;) {
+  try { for (;;) {
     const { value, done: end } = await reader.read();
     if (end) break;
+    onChunk();
     buf += dec.decode(value, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) { take(buf.slice(0, i).replace(/\r$/, '')); buf = buf.slice(i + 1); }
-  }
+    // 网关可能保留连接；明确结束后不再等待 TCP 关闭。
+    if (done || failed) { await reader.cancel(); break; }
+  } } finally { reader.releaseLock(); }
   take((buf + dec.decode()).trim());
   if (failed) throw new Error('AI 服务出错：' + String(failed.message || JSON.stringify(failed)).slice(0, 200));
   // 既没有 [DONE] 也没有结束原因：网关中途断了，内容不完整
@@ -257,7 +264,7 @@ async function chat(cfg, value, windows, tierId = '', opts = {}) {
   // 网关偶尔断连（实测见过 UND_ERR_SOCKET）、DNS 抖动、流中途断开或 502/503/504：按 1s、2s、4s、8s、15s 递增等待自动重试，最多 5 次；
   // 「没有可用分组 / 渠道」不在这里重试（request 里已经去掉档位头重发过一次），余额不足、Key 不对、内容拦截这些确定性错误也不重试
   const post = () => netRetry.retry(
-    () => request(cfg, '/chat/completions', { method: 'POST', body: JSON.stringify(body), tier: tierId, signal: opts.signal }, timeout),
+    () => request(cfg, '/chat/completions', { method: 'POST', body: JSON.stringify(body), tier: tierId, signal: opts.signal, idleTimeout: value?.idleTimeout }, timeout),
     { signal: opts.signal, delays: opts.delays, onRetry: opts.onRetry },
   );
   let r;
@@ -479,7 +486,7 @@ async function handle(method, value, ctx) {
     case 'ai.estimate': {
       if (!ledger) return null;
       const n = (v) => Math.max(0, Math.min(1e9, Number(v) || 0));
-      const vm = cfg.visionModel || cfg.model, tm = cfg.model || cfg.visionModel;
+      const vm = value?.visionModel || cfg.visionModel || cfg.model, tm = value?.textModel || cfg.model || cfg.visionModel;
       const cny = ledger.cost(vm, { input: n(value?.vision?.input), output: n(value?.vision?.output) }) + ledger.cost(tm, { input: n(value?.text?.input), output: n(value?.text?.output) });
       return { cny: Math.round(cny * 100) / 100, model: vm };
     }

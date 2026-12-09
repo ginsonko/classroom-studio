@@ -8,7 +8,11 @@
 // 2. 点击任意文件都在当前抽屉上方弹出独立原地轻预览（QuickPreview），绝不跳回上课导播台、绝不顶掉下节课预监。
 // 3. 按住单个卡片或底部「整套勾选项拖进微信群」手柄往电脑版微信一松手，即走 Electron startDrag 原生文件拖放，
 //    并自动用硬链接换上家长一眼看懂的干净中文文件名（如「林晓-11月21日-物理课回放.mp4」）；同时支持一键复制文件（微信 Ctrl+V）与复制家长话术。
-import { useEffect, useMemo, useState } from 'react';
+import { FullAnalysis } from './FullAnalysis';
+import { openAnalysis } from '../lib/recordAnalysis';
+import { buildBundles, type LessonBundle } from '../lib/deliverBundles';
+export { buildBundles } from '../lib/deliverBundles';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import {
   BookOpen, Check, ChevronDown, ChevronRight, Clapperboard, ClipboardCopy, Copy, Eye,
@@ -89,161 +93,12 @@ export interface DeliverFileItem {
   answerGuard?: boolean;
 }
 
-export interface LessonBundle {
-  key: string;
-  date: string;
-  sortTime: number;
-  studentId: string;
-  studentName: string;
-  subjectName: string;
-  isGroupLesson: boolean;
-  groupMembers: Student[];
-  record?: RecordRow;
-  durationMin: number | null;
-  notesByStudent: Map<string, LessonNote>;
-  boardFiles: StudentFile[];
-  homeworks: Homework[];
-  docFiles: StudentFile[];
-}
-
-/** 将录像、课后总结、当天板书与作业智能聚合成按堂排列的「课后交付袋」 */
-function buildBundles(
-  records: RecordRow[],
-  students: Student[],
-  lessons: LessonNote[],
-  files: StudentFile[],
-  homeworks: Homework[],
-): LessonBundle[] {
-  const stuMap = new Map(students.map((s) => [s.id, s]));
-  const bundles = new Map<string, LessonBundle>();
-
-  const ensureBundle = (studentId: string, date: string, sortTime: number, record?: RecordRow): LessonBundle => {
-    const sid = studentId || 'free';
-    // 同一学生同一天有多段录像时按 record.id 独立成堂；无录像时按 sid@date 聚合
-    const exactKey = record ? `rec:${record.id}` : `day:${sid}@${date}`;
-    const existing = bundles.get(exactKey);
-    if (existing) return existing;
-
-    const stu = stuMap.get(sid);
-    const grp = stu && isGroup(stu);
-    const members = grp ? membersOf(stu, students) : [];
-    const pack = packOf(studentSubject(stu));
-    const dur = record?.startedAt && record?.endedAt ? Math.max(1, Math.round((record.endedAt - record.startedAt) / 60_000)) : null;
-
-    const b: LessonBundle = {
-      key: exactKey,
-      date,
-      sortTime,
-      studentId: sid,
-      studentName: stu?.name || (sid === 'free' ? '自由课堂' : '未命名学生'),
-      subjectName: pack.name,
-      isGroupLesson: !!grp,
-      groupMembers: members,
-      record,
-      durationMin: dur,
-      notesByStudent: new Map(),
-      boardFiles: [],
-      homeworks: [],
-      docFiles: [],
-    };
-    bundles.set(exactKey, b);
-    return b;
-  };
-
-  // 1. 先放入已完成或正在转换的课堂录像
-  const sortedRecs = [...records]
-    .filter((r) => !isLive(r.phase))
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-  for (const r of sortedRecs) {
-    const t = r.endedAt || r.startedAt || new Date(r.createdAt).getTime() || Date.now();
-    const d = dayKey(r.startedAt || r.createdAt || t);
-    ensureBundle(r.studentId || 'free', d, t, r);
-  }
-
-  // 判断某个课堂交付袋是否归属该学生（含一对二/班组课成员归属）
-  const belongsToStudent = (b: LessonBundle, sid: string): boolean =>
-    b.studentId === sid || (b.isGroupLesson && b.groupMembers.some((m) => m.id === sid));
-
-  // 查找某学生最匹配的课堂交付袋：
-  // 1. 优先匹配同一自然日（b.date === date）的堂次；同一天有多堂课时按时间距离就近归入；
-  // 2. 兼容跨零点夜课（如 23:00 开课、00:10 下课后保存板书/导出作业/生成总结）：
-  //    若当日尚无堂次，但该学生有一堂跨零点结束在 date 当天（或下课后 4 小时内生成该资料）的录像堂次，
-  //    则自动归入这堂刚下课的录像堂次，避免跨午夜把同一堂课拆成两个条目；
-  // 3. 若均未命中，则按 sid@date 新建无录像堂次。
-  const matchDayBundle = (sid: string, date: string, itemTime: number): LessonBundle => {
-    let bestSameDay: LessonBundle | null = null;
-    let bestSameDayGap = Infinity;
-    for (const b of bundles.values()) {
-      if (b.date !== date || !belongsToStudent(b, sid)) continue;
-      const gap = Math.abs(b.sortTime - itemTime);
-      if (gap < bestSameDayGap) {
-        bestSameDay = b;
-        bestSameDayGap = gap;
-      }
-    }
-    if (bestSameDay) return bestSameDay;
-
-    let bestCrossMidnight: LessonBundle | null = null;
-    let bestCrossGap = Infinity;
-    for (const b of bundles.values()) {
-      if (!b.record || !belongsToStudent(b, sid)) continue;
-      const recStart = b.record.startedAt || new Date(b.record.createdAt).getTime() || b.sortTime;
-      const recEnd = b.record.endedAt || recStart;
-      const endedOnDate = Boolean(b.record.endedAt && dayKey(b.record.endedAt) === date);
-      const nearAfterClass = itemTime >= recStart - 30 * 60_000 && itemTime <= recEnd + 4 * 3600_000;
-      if (!endedOnDate && !nearAfterClass) continue;
-      const gap = Math.abs(recEnd - itemTime);
-      if (gap < bestCrossGap) {
-        bestCrossMidnight = b;
-        bestCrossGap = gap;
-      }
-    }
-    if (bestCrossMidnight) return bestCrossMidnight;
-
-    return ensureBundle(sid, date, itemTime);
-  };
-
-  // 2. 挂入课后总结（含班组课成员各自的总结）
-  for (const l of lessons) {
-    const targetSid = l.groupId || l.studentId;
-    const t = new Date(l.at || l.date).getTime() || Date.now();
-    const b = matchDayBundle(targetSid, l.date, t);
-    if (!b.notesByStudent.has(l.studentId)) {
-      b.notesByStudent.set(l.studentId, l);
-    }
-    if (!b.durationMin && l.minutes) b.durationMin = l.minutes;
-  }
-
-  // 3. 挂入当天板书与归档文件
-  for (const f of files) {
-    if (!f.studentId || f.studentId === 'free') continue;
-    const t = new Date(f.at).getTime() || Date.now();
-    const d = dayKey(t);
-    const b = matchDayBundle(f.studentId, d, t);
-    if (f.kind === 'board') b.boardFiles.push(f);
-    else b.docFiles.push(f);
-  }
-
-  // 4. 挂入当天导出的课后作业（兼容旧存档 createdAt 字段）
-  for (const hw of homeworks) {
-    if (!hw.studentId) continue;
-    const rawAt = hw.at || (hw as { createdAt?: string }).createdAt || '';
-    const t = new Date(rawAt).getTime() || Date.now();
-    const d = dayKey(t);
-    const b = matchDayBundle(hw.studentId, d, t);
-    b.homeworks.push(hw);
-  }
-
-  return [...bundles.values()].sort((a, b) => b.sortTime - a.sortTime).slice(0, 60);
-}
-
 /** 顶栏右侧常驻「发家长」快捷入口按钮（有今日未发完的课次时显示温和数字徽标） */
 export function DeliverTopButton() {
   const rev = useRecording((s) => s.rev);
   const sentMap = useDeliverDrawer((s) => s.sentMap);
   const students = useStore((s) => s.students);
-  const studyLessons = useStudy((s) => s.data.lessons);
+  const study = useStudy((s) => s.data);
   const [todayUnsent, setTodayUnsent] = useState(0);
 
   useEffect(() => {
@@ -256,14 +111,12 @@ export function DeliverTopButton() {
       if (cancelled) return;
       useDeliverDrawer.setState({ sentMap: sent, loadedSent: true });
       const todayStr = dayKey(Date.now());
-      const todayRecs = rows.filter(
-        (r) => !isLive(r.phase) && (dayKey(r.startedAt || r.createdAt) === todayStr || (Boolean(r.endedAt) && dayKey(r.endedAt!) === todayStr)),
-      );
-      const unsent = todayRecs.filter((r) => !sent[`rec:${r.id}`]).length;
+      const todayBundles = buildBundles(rows, students, study.lessons, study.files ?? [], study.homework).filter(b => b.date === todayStr || (b.record?.endedAt && dayKey(b.record.endedAt) === todayStr));
+      const unsent = todayBundles.filter(b => !sent[b.key]).length;
       setTodayUnsent(unsent);
     });
     return () => { cancelled = true; };
-  }, [rev, studyLessons.length, students.length, Object.keys(sentMap).length]);
+  }, [rev, study, students, Object.keys(sentMap).length]);
 
   return (
     <button
@@ -296,6 +149,8 @@ export function AfterClassDeliver() {
   const [showAnswers, setShowAnswers] = useState(false);
   const [parentDraft, setParentDraft] = useState('');
   const [topicDraft, setTopicDraft] = useState('');
+  const draftDirty = useRef(false);
+  const draftVersion = useRef('');
   const [busy, setBusy] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
   const [sendSheetOpen, setSendSheetOpen] = useState(false);
@@ -376,10 +231,13 @@ export function AfterClassDeliver() {
   // 切换课次或班组成员时同步评语草稿
   useEffect(() => {
     if (!active) return;
+    const version = `${active.key}:${targetStudent?.id}:${activeNote?.id}:${activeNote?.at}`;
+    if (draftDirty.current && draftVersion.current === version) return;
+    draftVersion.current = version; draftDirty.current = false;
     setParentDraft(activeNote?.parent ?? '');
     setTopicDraft(activeNote?.topic || active.record?.title || targetStudent?.lastTopic || '');
     setShowAnswers(false);
-  }, [active?.key, targetStudent?.id, activeNote?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active?.key, targetStudent?.id, activeNote?.id, activeNote?.at, activeNote?.parent, activeNote?.topic]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 组装当前课次的全部可交付文件清单
   const allItems = useMemo<DeliverFileItem[]>(() => {
@@ -601,17 +459,19 @@ export function AfterClassDeliver() {
           topic: topicDraft.trim() || active.record?.title || '课堂学习反馈',
           minutes: active.durationMin ?? undefined,
           id: note?.id,
+          analysisAt: active.record?.analysis?.error ? undefined : active.record?.analysis?.at,
+          notes: active.record?.analysis?.fullText,
           groupId: active.isGroupLesson ? active.studentId : undefined,
         });
-        note = built.note;
-      } else if (parentDraft.trim() && parentDraft !== note.parent) {
-        note = { ...note, parent: parentDraft, topic: topicDraft || note.topic };
+        note = { ...built.note, files: note?.files, sends: note?.sends };
+      } else if (parentDraft !== note.parent || topicDraft !== note.topic) {
+        note = { ...note, parent: parentDraft, topic: topicDraft || note.topic, editedByTeacher: true, at: new Date().toISOString() };
       }
       saveLesson(note);
       setParentDraft(note.parent);
       setTopicDraft(note.topic);
       const out = await lessonDocument(note, stuName, ['png']);
-      if (out.errors?.length && !out.out.length) throw new Error(out.errors[0]);
+      if (!out.out.length) throw new Error(out.errors[0] || '长图未生成，请重试');
       toast(`「${stuName}」的家长反馈与六宫格长图已生成就绪`);
     } catch (e) {
       toast('生成失败：' + (e as Error).message);
@@ -624,12 +484,13 @@ export function AfterClassDeliver() {
   const saveEditedParentText = async (rebuildImg: boolean) => {
     if (!activeNote || !active) return;
     const stuName = targetStudent?.name || active.studentName;
-    const nextNote: LessonNote = { ...activeNote, parent: parentDraft, topic: topicDraft || activeNote.topic };
+    const nextNote: LessonNote = { ...activeNote, editedByTeacher: true, at: new Date().toISOString(), parent: parentDraft, topic: topicDraft || activeNote.topic };
     saveLesson(nextNote);
     if (rebuildImg) {
       setBusy('card');
       try {
-        await lessonDocument(nextNote, stuName, ['png']);
+        const out = await lessonDocument(nextNote, stuName, ['png']);
+        if (!out.out.length) throw new Error(out.errors[0] || '长图未生成，请重试');
         toast('已按新评语更新家长反馈长图');
       } catch (e) {
         toast('更新长图失败：' + (e as Error).message);
@@ -961,6 +822,14 @@ export function AfterClassDeliver() {
                     )}
                   </section>
 
+                  {active.record?.analysis && !active.record.analysis.error && <>
+                    {activeNote && active.record.analysis.at > (activeNote.analysisAt || '') && <div className="analysis-refresh" role="status" data-qa="analysis-refresh">
+                      AI 已完成重新分析{activeNote.editedByTeacher ? ' · 已保留老师修改的评语' : ''}<br />
+                      <button disabled={!!busy} onClick={() => void generateNoteAndCard(false)}>点此按新分析重新生成总结与长图</button>
+                      <button onClick={() => { const d = document.querySelector<HTMLDetailsElement>('.dlv-sec [data-qa="full-analysis"]'); if (d) { d.open = true; d.scrollIntoView({ block: 'center' }); } }}>查看最新 AI 精析</button>
+                    </div>}
+                    <section className="dlv-sec"><FullAnalysis record={active.record} onSeek={t => { closeDeliverDrawer(); openAnalysis(active.record!.id, t); }} /></section>
+                  </>}
                   {/* 课后总结与给家长的话（支持原地核对微调、一键生成长图） */}
                   <section className="dlv-sec">
                     <div className="dlv-sec-h">
@@ -977,7 +846,7 @@ export function AfterClassDeliver() {
                         <label>本节课题</label>
                         <input
                           value={topicDraft}
-                          onChange={(e) => setTopicDraft(e.target.value)}
+                          onChange={(e) => { draftDirty.current = true; setTopicDraft(e.target.value); }}
                           placeholder="例如：相互作用与共点力动态平衡"
                         />
                       </div>
@@ -985,7 +854,7 @@ export function AfterClassDeliver() {
                         rows={4}
                         data-qa="dlv-parent-text"
                         value={parentDraft}
-                        onChange={(e) => setParentDraft(e.target.value)}
+                        onChange={(e) => { draftDirty.current = true; setParentDraft(e.target.value); }}
                         placeholder="在这里查看或顺手改两句给家长的话；还没写时点右上角「一键生成总结与长图」…"
                       />
                       <div className="dlv-note-acts">
@@ -993,7 +862,7 @@ export function AfterClassDeliver() {
                           {copiedKey === 'text' ? <Check size={13} /> : <Copy size={13} />}
                           {copiedKey === 'text' ? '话术已复制' : '复制给家长的话'}
                         </button>
-                        {activeNote && parentDraft !== activeNote.parent && (
+                        {activeNote && (parentDraft !== activeNote.parent || topicDraft !== activeNote.topic) && (
                           <button type="button" className="dlv-mini" disabled={!!busy} onClick={() => void saveEditedParentText(false)}>
                             保存文字修改
                           </button>
@@ -1056,7 +925,7 @@ export function AfterClassDeliver() {
                       type="button"
                       className="dlv-foot-btn"
                       onClick={() => {
-                        if (parentDraft !== activeNote.parent) saveLesson({ ...activeNote, parent: parentDraft });
+                        if (parentDraft !== activeNote.parent || topicDraft !== activeNote.topic) saveLesson({ ...activeNote, parent: parentDraft, topic: topicDraft, editedByTeacher: true, at: new Date().toISOString() });
                         setSendSheetOpen(true);
                       }}
                       data-tip="通过企业微信群机器人或邮件直接推送总结与长图"
@@ -1078,7 +947,8 @@ export function AfterClassDeliver() {
             student={targetStudent}
             image={longImgPath}
             makeImage={async () => {
-              const r = await lessonDocument({ ...activeNote, parent: parentDraft || activeNote.parent }, targetStudent.name, ['png']);
+              const changed = parentDraft !== activeNote.parent || topicDraft !== activeNote.topic;
+              const r = await lessonDocument({ ...activeNote, parent: parentDraft, topic: topicDraft, ...(changed ? { editedByTeacher: true, at: new Date().toISOString() } : {}) }, targetStudent.name, ['png']);
               const p = r.out.find((f) => f.endsWith('.png'));
               if (!p) throw new Error(r.errors[0] || '没有生成长图');
               return p;

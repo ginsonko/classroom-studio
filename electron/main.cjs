@@ -1,4 +1,4 @@
-const {app,BrowserWindow,ipcMain,protocol,session,net,screen,dialog,shell,Menu,desktopCapturer,powerSaveBlocker,Notification,clipboard,nativeImage,safeStorage}=require('electron');
+const {app,BrowserWindow,ipcMain,protocol,session,net,screen,dialog,shell,Menu,desktopCapturer,powerSaveBlocker,Notification,clipboard,ClipboardItem,nativeImage,safeStorage}=require('electron');
 const fs=require('node:fs');const path=require('node:path');const {pathToFileURL}=require('node:url');
 const {Files,normal}=require('./files.cjs');const {OfficeConverter}=require('./office.cjs');const {atomicJSON,atomicWrite,workspaceJSON,readJSON,within,cleanTemps,fixPath}=require('./core.cjs');
 const {Recording}=require('./recording.cjs');const ai=require('./ai.cjs');const {createDock}=require('./dock.cjs');const {projection,authorizeMessage,applyMessage}=require('./gate.cjs');const {Ledger}=require('./ledger.cjs');const {Agents}=require('./agents.cjs');const {Assistant}=require('./assistant.cjs');const {createReminders}=require('./remind.cjs');const {injectCookieShim}=require('./htmlshim.cjs');const exporter=require('./exporter.cjs');const {Study}=require('./study.cjs');const {Notify}=require('./notify.cjs');const warmup=require('./warmup.cjs');const {Manim}=require('./manim.cjs');const {ManimSetup}=require('./manimSetup.cjs');const {Reconciler}=require('./reconcile.cjs');const {Archive}=require('./archive.cjs');const {SCHEME,ALT_SCHEME,linkFromArgv}=require('./importLink.cjs');const {Updater}=require('./updater.cjs');const {Plugins}=require('./plugins.cjs');const agentKit=require('./agentKit.cjs');const winfit=require('./winfit.cjs');const {Asr}=require('./asr.cjs');const {AsrSetup}=require('./asrSetup.cjs');const {ToolHost}=require('./toolHost.cjs');const {WebTools}=require('./webTools.cjs');const {AiBrowser}=require('./aiBrowser.cjs');const {PageCheck}=require('./pageCheck.cjs');const {Desk}=require('./desk.cjs');
@@ -315,7 +315,7 @@ async function clipboardImage(){
  }
  return null;
 }
-function canUsePath(role,p){if(/^https?:\/\//i.test(p)){const u=new URL(p);if(u.username||u.password)throw Error('网址不能包含凭据');return u.href;}if(role==='teacher'||role==='dock')return files.allowed(p);if(within(path.join(files.cache,'images'),path.resolve(p)))return files.allowed(p);const mat=publicData.pgmMat;if(mat&&(p===mat.src?.path||p===mat.src?.pdf||mat.pages?.some(x=>x.doc?.pdf===p||x.src===p)))return files.allowed(p);if(publicData.warm?.some(x=>x.path===p))return files.allowed(p);throw Error('只能访问正在展示或老师预加载的课件');}
+function canUsePath(role,p){if(/^https?:\/\//i.test(p)){const u=new URL(p);if(u.username||u.password)throw Error('网址不能包含凭据');return u.href;}if(role==='teacher'||role==='dock')return files.allowed(p);if(within(path.join(files.cache,'images'),path.resolve(p))||within(path.join(files.cache,'documents'),path.resolve(p)))return files.allowed(p);const openMats=[publicData.pgmMat,...(Array.isArray(publicData.desk)?publicData.desk.map(w=>w?.mat):[])].filter(Boolean);if(openMats.some(mat=>p===mat.src?.path||p===mat.src?.pdf||mat.pages?.some(x=>x.doc?.pdf===p||x.src===p)))return files.allowed(p);if(publicData.warm?.some(x=>x.path===p))return files.allowed(p);throw Error('只能访问正在展示或老师预加载的课件');}
 ipcMain.on('cs:sync',(e,{method,value})=>{try{const role=safeRole(e);let result;
  if(method==='init')result={role,test:TEST,dataDir:normal(DATA),cacheDir:normal(files.cache),state:role==='teacher'?{shared:saved.shared,local:saved.local,history:saved.history}:{shared:projection(publicData)}};
  else if(method==='dropPath'&&(role==='teacher'||(role==='student'&&publicData.drawAuthor==='teacher')))result=files.authorize(value,fs.statSync(value).isDirectory());
@@ -355,10 +355,11 @@ ipcMain.handle('cs:call',async(e,{method,value})=>{
   if(Array.isArray(historyKeys))rest.history=keep(historyKeys,rest.history??{},saved.history??{});
   saved={...saved,...rest,shared:{...rest.shared,...publicData,ink}};await saving();return;
  }
- if(method==='convert'&&(trusted||(role==='student'&&publicData.drawAuthor==='teacher')))return files.convert(value.path,progress=>send(BrowserWindow.fromWebContents(e.sender),'cs:event',{type:'convert',id:value.id,progress}));
- // 学生窗口里 Ctrl+V / 拖入图片贴到黑板：老师拿着笔，或学生工具开放时都可以
- if((method==='saveImage'||method==='clipboardImage')&&role==='student'&&publicData.drawAuthor!=='teacher'&&publicData.studentTools!=='open')throw Error('老师锁定了学生工具，现在不能贴图');
+ if(method==='convert'&&(trusted||(role==='student'&&publicData.drawAuthor==='teacher')))return files.convert(value.path,progress=>send(BrowserWindow.fromWebContents(e.sender),'cs:event',{type:'convert',id:value.id,progress}),{priority:value.priority||'high',progressive:!!value.progressive,fast:!!value.fast,onPage:ev=>{let url='';try{url=files.url(ev.image.path);}catch{}for(const[r,w]of windows)if(r!=='recorder')send(w,'cs:event',{type:'docPageReady',...ev,url});}});
+ // 学生窗口里 Ctrl+V / 拖入图片贴到黑板或课件 / 页内框选复制图块：老师拿着笔，或学生工具开放时都可以
+ if((method==='saveImage'||method==='clipboardImage'||method==='writeClipboardImage')&&role==='student'&&publicData.drawAuthor!=='teacher'&&publicData.studentTools!=='open')throw Error('老师锁定了学生工具，现在不能贴图');
  if(method==='clipboardImage'&&(trusted||role==='student'))return clipboardImage();
+ if(method==='writeClipboardImage'&&(trusted||role==='student')){const ni=nativeImage.createFromDataURL(String(value||''));if(ni.isEmpty())throw Error('图片数据无效');if(typeof clipboard.write==='function'&&typeof ClipboardItem==='function')await clipboard.write([new ClipboardItem({'image/png':new Blob([ni.toPNG()],{type:'image/png'})})]);else if(typeof clipboard.writeImage==='function')clipboard.writeImage(ni);return true;}
  // 学生画面里打开的插件课件：只能存取自己的数据、报告错误
  if(role==='student'&&(method==='plugins.storage'||method==='plugins.error'))return pluginCall(method,value,e);
  if(!trusted&&method!=='saveImage')throw Error('此操作仅在教师窗口可用');
@@ -381,6 +382,7 @@ ipcMain.handle('cs:call',async(e,{method,value})=>{
  switch(method){
  case 'scanTree':return files.scan(value.root,value.opts);
  case 'listDir':return files.listDir(value);
+ case 'cacheStatus':return files.cacheStatus(value);
  case 'slideTexts':return files.slideTexts(value);
  case 'slideSteps':return files.slideSteps(value);
  case 'warmup.html':{const p=String(value?.path||''),url=/^https?:\/\//i.test(p)?new URL(p).href:files.url(p);if(!/^(https?|lesson):/i.test(url))throw Error('只能检查网页课件');const ses=session.fromPartition('persist:studio-public');if(!ses.csReady){guardSession(ses);ses.csReady=true;}return warmup.checkHtml({url,session:ses,log});}
@@ -409,6 +411,8 @@ ipcMain.handle('cs:call',async(e,{method,value})=>{
   if(typeof value.answerOff==='boolean')settings.answerOff=value.answerOff;
   if(typeof value.autoClear==='boolean')settings.autoClear=value.autoClear;
   if(typeof value.autoMap==='boolean')settings.autoMap=value.autoMap;
+  // 独立分析模型只保存安全短字符串；空串跟随全局设置。
+  Object.assign(settings,require('./analysis-settings.cjs').analysisSettings(value));
   if(typeof value.autoAnalyze==='boolean')settings.autoAnalyze=value.autoAnalyze;
   if([0.5,1,2,3,5,10].includes(value.analysisCap))settings.analysisCap=value.analysisCap;
   if(typeof value.splitWeChat==='boolean')settings.splitWeChat=value.splitWeChat;
@@ -434,6 +438,7 @@ ipcMain.handle('cs:call',async(e,{method,value})=>{
  case 'splitRecording':return recording.splitQueued(String(value||''));
  // 回放页里直接播放（跟着字幕跳转）：只放行这一段录像所在的文件夹
  case 'recordMedia':{const item=(await recording.list()).find(x=>x.id===value);if(!item||item.phase!=='complete'||!fs.existsSync(item.mp4))throw Error('回放 MP4 还没生成');files.authorize(item.mp4);return files.url(item.mp4);}
+ case 'recordAnalysisCache':return recording.analysisCache(String(value?.id||''),value);
  case 'recordPatch':return recording.patchMeta(String(value?.id||''),value?.patch);
  case 'recordStatus':return recording.status;
  case 'recordings':return recording.list();

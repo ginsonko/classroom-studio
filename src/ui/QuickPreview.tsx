@@ -24,6 +24,8 @@ export interface PreviewTarget {
   /** 拖进微信时使用的干净文件名（如「林晓-11月21日-课后作业.pdf」） */
   niceName?: string;
   lessonKey?: string;
+  /** 图片版本用于绕过同名导出缓存，原始文件路径仍用于拖拽。 */
+  version?: string;
 }
 
 interface PreviewState {
@@ -102,7 +104,7 @@ export function QuickPreview() {
         } else if (AUDIO_EXT.test(ext)) {
           setData({ mode: 'audio', realPath, url, size });
         } else if (IMAGE_EXT.test(ext)) {
-          setData({ mode: 'image', realPath, url, size });
+          setData({ mode: 'image', realPath, url: url + (url.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(target.version || String(Date.now())), size });
         } else if (TEXT_EXT.test(ext) && host.electron) {
           const txt = await host.call<string>('study.readText', realPath);
           if (!cancelled) setData({ mode: 'text', realPath, text: txt.slice(0, 80_000), size });

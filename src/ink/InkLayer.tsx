@@ -8,6 +8,8 @@ import { createObject, isObjKind, keepsAspect, updateObject } from '../physics/c
 import { SelectionEditor } from '../physics/edit/SelectionEditor';
 import { useFormula } from './FormulaSheet';
 import { draw, hit, recognize, type DrawCtx } from './draw';
+import { circleFrom, circlePts, drawCircleGuide } from './circle';
+import { isPenEraser } from '../ui/toolKeys';
 import { texTick } from './texCache';
 import { imgTick } from './imgCache';
 import { onInkWake, wakeInk } from './wake';
@@ -27,9 +29,11 @@ const FREE: Tool[] = ['pen', 'marker', 'highlighter', 'curve'];
 // 局部擦除能切断的笔迹；箭头、图形、文字、器材切开就没有意义了，仍然整个擦掉
 const CUTTABLE: Tool[] = [...FREE, 'line', 'dashed'];
 const ERASER_R = { s: .007, m: .014, l: .028 };
-// 这些工具下双击文字就地修改；橡皮、激光笔、聚光灯、幕布不算
-const DBL_TOOLS: Tool[] = ['select', 'lasso', ...FREE, ...TWO_POINT];
-const isTap = (s: Stroke) => FREE.includes(s.tool) && Math.hypot(s.pts[s.pts.length - 3] - s.pts[0], s.pts[s.pts.length - 2] - s.pts[1]) < .004 && s.pts.length <= 15;
+export { isPenEraser };
+// 只有这些工具下双击文字才就地修改。1.9.0 起去掉了所有笔和几何作图工具：拿笔在文字旁边连点两下（写句号、点小圆点）
+// 以前会误把旧文字框唤醒，现在笔就是笔；文字工具自己在 down 里处理双击（单击永远新建文本框）
+const DBL_TOOLS: Tool[] = ['select', 'lasso', 'text'];
+const DBL_MS = 420;
 export const eraserRadius = () => ERASER_R[useStore.getState().inkOptions.eraserSize ?? 'm'] ?? ERASER_R.m;
 const remoteDraft = new Map<string, { key: string; stroke: Stroke; at: number }>();
 const laserTrails = new Map<string, { key: string; pts: number[]; at: number[] }>();
@@ -77,7 +81,9 @@ export function InkLayer(props: Props) {
   const strokes = useStore((s) => s.ink[ikey]), boardSkin = useStore((s) => s.boardSkin), sharedSelection = useStore((s) => s.selectedInk);
   // 文字输入框：id 是这段文字的笔迹 id；edit = 改已有的文字（原来那段先藏起来，输入框里接着改）
   const [px, setPx] = useState({ w: 0, h: 0, dpr: 1 }), [text, setTextState] = useState<{ x: number; y: number; value: string; id: string; edit?: Stroke } | null>(null);
-  const textRef = useRef(text), editingId = useRef<string | null>(null), lastTap = useRef<{ t: number; x: number; y: number } | null>(null), pendingTap = useRef<{ stroke: Stroke; timer: number } | null>(null);
+  const textRef = useRef(text), editingId = useRef<string | null>(null), lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
+  // hwErase：这次擦除是硬件笔尾 / 橡皮侧键触发的（工具本身不是橡皮），抬笔就要立刻清掉橡皮状态；circleAt：圆心定圆 / 切点找圆拖动中的笔尖位置
+  const hwErase = useRef(false), circleAt = useRef<Point | null>(null);
   const setText = (t: typeof text) => { textRef.current = t; editingId.current = t?.edit ? t.id : null; dirty.current = true; setTextState(t); };
   const [selectedIds, setSelectedIds] = useState<string[]>([]), [snap, setSnap] = useState<Point | null>(null);
   const token = useRef(Symbol('ink')), draft = useRef<Stroke | null>(null), gesture = useRef<Gesture | null>(null), preview = useRef<Stroke[]>([]);
@@ -107,7 +113,7 @@ export function InkLayer(props: Props) {
     if (layer === 'private' || s?.layer === 'private') return;
     cancelAnimationFrame(sendRaf.current); sendRaf.current = requestAnimationFrame(() => { sendRaf.current = 0; bus.post({ t: 'live', key: ikey, stroke: s, from: WINDOW_ID }); });
   };
-  const cancelGesture = () => { clearTimeout(still.current); gesture.current = null; draft.current = null; preview.current = []; lasso.current = null; clearLive(); dirty.current = true; };
+  const cancelGesture = () => { clearTimeout(still.current); gesture.current = null; draft.current = null; preview.current = []; lasso.current = null; circleAt.current = null; if (hwErase.current) { hwErase.current = false; eraserAt.current = null; } clearLive(); dirty.current = true; };
 
   const fluent = useStore((s) => !!s.inkOptions.fluent);
   useEffect(() => { setFluent(fluent); }, [fluent]);
@@ -184,6 +190,9 @@ export function InkLayer(props: Props) {
         drawn = { list, sig }; baseStale.current = false;
       }
       for (const r of remote) draw(ld, r.stroke); for (const s of preview.current) draw(ld, s); if (draft.current) draw(ld, draft.current);
+      // 圆心定圆 / 切点找圆：拖动时画圆心、半径虚线（切点模式再加切线指示），只在本机 live 层，不进笔迹
+      const dc = draft.current, ca = circleAt.current, gs = gesture.current;
+      if (dc && ca && gs?.type === 'draw' && (dc.circleMode === 'center' || dc.circleMode === 'tangent')) drawCircleGuide(ctx, dc.circleMode, gs.start, ca, 1 / px.w, resolveColor(dc.color, boardSkin, onPage));
       for (const tr of lasers) drawLaser(ctx, tr, now);
       const ea = eraserAt.current;
       if (ea && (tool === 'eraser' || gesture.current?.type === 'erase')) {
@@ -251,26 +260,24 @@ export function InkLayer(props: Props) {
       // 不取消默认动作的话，按下之后浏览器会把焦点还给画布，刚弹出的输入框立刻失焦、空内容提交后消失
       e.preventDefault(); focusedCanvas = token.current;
       const p = point(e);
+      // 双击已有文字才改它；单击（哪怕点在旧文字上面、旁边）永远新建一个独立文本框，文本框之间允许重叠
+      if (isDouble(p)) { const t = textAt(p); if (t) { reopenFromTap(t, e); return; } }
       if (textRef.current) commitText();
-      // 文字工具点在已有的文字上：接着改这段文字
-      const t = textAt(p);
-      if (t) { openEdit(t, e); return; }
       textOpened.current = performance.now();
       setText({ x: p.x, y: p.y, value: '', id: freshId() });
       return;
     }
     const p = point(e), pointer = e.pointerId;
-    // 双击文字（选择工具、各种笔都行）：像腾讯会议 / ClassIn 一样直接在原处改
-    const now = performance.now(), lt = lastTap.current;
-    lastTap.current = { t: now, x: p.x, y: p.y };
-    if (lt && now - lt.t < 420 && Math.hypot(p.x - lt.x, p.y - lt.y) < 14 / Math.max(1, px.w) && DBL_TOOLS.includes(tool)) {
+    // 双击文字（只限选择 / 套索工具）：像腾讯会议 / ClassIn 一样直接在原处改
+    if (isDouble(p) && DBL_TOOLS.includes(tool)) {
       const t = textAt(p);
-      if (t) { e.preventDefault(); if (pendingTap.current) { clearTimeout(pendingTap.current.timer); pendingTap.current = null; } lastTap.current = null; openEdit(t, e); return; }
+      if (t) { e.preventDefault(); lastTap.current = null; openEdit(t, e); return; }
     }
-    flushTap();
     if (textRef.current) commitText();
     focusedCanvas = token.current; wrap.current?.focus({ preventScroll: true }); e.currentTarget.setPointerCapture(e.pointerId);
-    if (tool === 'eraser' || e.button === 5 || (e.buttons & 32)) { gesture.current = { type: 'erase', original: all(), working: all(), last: p, pointer }; eraseAt(p); return; }
+    // 手写笔的笔尾 / 橡皮侧键：Windows Ink 报 button 5 或 buttons 第 32 位。这一笔临时当橡皮，工具不变，抬笔就恢复
+    const hardware = isPenEraser(e);
+    if (tool === 'eraser' || hardware) { hwErase.current = hardware && tool !== 'eraser'; gesture.current = { type: 'erase', original: all(), working: all(), last: p, pointer }; eraserAt.current = p; eraseAt(p); return; }
     if (tool === 'laser') return;
     if (tool === 'spotlight' || tool === 'curtain') { gesture.current = { type: 'overlay', pointer }; overlay(p); return; }
     if (tool === 'select' || tool === 'lasso') {
@@ -289,6 +296,10 @@ export function InkLayer(props: Props) {
     const s: Stroke = { id: freshId(), tool, color, size, pts: [p.x, p.y, p.p], author, layer };
     const physics = familyOf(useStore.getState().subject) === 'physics';
     if (tool === 'triangle' && !physics) s.shape = 'plain';
+    if (tool === 'ellipse') {
+      const opts = useStore.getState().inkOptions, mode = opts.circleMode ?? 'box';
+      if (mode !== 'box') { s.circleMode = mode; if (opts.circleCenterMark) s.showCenter = true; circleAt.current = p; }
+    }
     if (tool === 'axes' && !physics) s.text = 'x,y';
     if (tool === 'obj') { const kind = useStore.getState().objKind; if (!isObjKind(kind)) return; draft.current = withObject(s, createObject(kind, p.x, p.y, s.id)); }
     else { if (TWO_POINT.includes(tool)) s.pts.push(p.x, p.y, p.p); draft.current = s; }
@@ -315,6 +326,10 @@ export function InkLayer(props: Props) {
     }
     const d = draft.current; if (!d) return;
     if (d.obj) { const dx = p.x - g.start.x, dy = p.y - g.start.y; if (Math.hypot(dx, dy) > .01) { const original = createObject(d.obj.kind, 0, 0, d.id), w = Math.max(.008, Math.abs(dx)), h = e.shiftKey || keepsAspect(d.obj) ? Math.max(.008, w * original.h / original.w) : Math.max(.008, Math.abs(dy)); draft.current = withObject(d, updateObject(d.obj, { x: g.start.x + Math.sign(dx || 1) * w / 2, y: g.start.y + Math.sign(dy || 1) * h / 2, w, h })); } }
+    else if (d.tool === 'ellipse' && (d.circleMode === 'center' || d.circleMode === 'tangent')) {
+      // 圆心定圆：起点是圆心、笔尖在圆周上；切点找圆：起点钉在圆周上（切点），笔尖就是圆心。存的仍是外接矩形
+      d.pts = circlePts(circleFrom(d.circleMode, g.start, p)); circleAt.current = p;
+    }
     else if (TWO_POINT.includes(d.tool)) { let { x, y } = p; if (e.shiftKey) { const a = Math.atan2(y - d.pts[1], x - d.pts[0]), length = Math.hypot(x - d.pts[0], y - d.pts[1]), sa = Math.round(a / (Math.PI / 12)) * (Math.PI / 12); x = d.pts[0] + Math.cos(sa) * length; y = d.pts[1] + Math.sin(sa) * length; } d.pts = [d.pts[0], d.pts[1], d.pts[2], x, y, p.p]; if (d.tool === 'force') d.text = forceName(d.pts); }
     else if (FREE.includes(d.tool)) {
       const samples = typeof e.nativeEvent.getCoalescedEvents === 'function' ? e.nativeEvent.getCoalescedEvents() : [];
@@ -339,19 +354,30 @@ export function InkLayer(props: Props) {
   const finish = () => {
     const g = gesture.current; if (!g) return;
     clearTimeout(still.current); clearLive(); const st = useStore.getState();
-    if (g.type === 'erase') { const ids = new Set(g.working.map((s) => s.id)), originals = new Map(g.original.map((s) => [s.id, s])); const remove = g.original.filter((s) => !ids.has(s.id) && editable(s)).map((s) => s.id), upsert = g.working.filter((s) => originals.get(s.id) !== s); if (remove.length || upsert.length) st.editInk(ikey, { remove, upsert }, author); }
+    if (g.type === 'erase') {
+      const ids = new Set(g.working.map((s) => s.id)), originals = new Map(g.original.map((s) => [s.id, s])); const remove = g.original.filter((s) => !ids.has(s.id) && editable(s)).map((s) => s.id), upsert = g.working.filter((s) => originals.get(s.id) !== s); if (remove.length || upsert.length) st.editInk(ikey, { remove, upsert }, author);
+      // 笔尾擦完一抬笔：橡皮圈和橡皮状态立刻清掉，下一笔照常是原来的笔，不会「粘」在橡皮上
+      if (hwErase.current) { hwErase.current = false; eraserAt.current = null; liveDirty.current = true; }
+    }
     else if (g.type === 'lasso') { const poly = lasso.current; if (poly && poly.length >= 6) setSelection(all().filter((s) => editable(s) && insideLasso(s, poly)).map((s) => s.id)); }
     else if (g.type === 'move' || g.type === 'scale' || g.type === 'rotate') { if (preview.current.length) st.editInk(ikey, { upsert: preview.current }, author); }
-    else if (g.type === 'draw' && draft.current && isTap(draft.current) && textAt(g.start)) {
-      // 在文字上点了一下：可能是双击改字的第一下，先等一会儿再落这个点
-      const d = draft.current; flushTap();
-      pendingTap.current = { stroke: d, timer: window.setTimeout(flushTap, 430) };
-    }
+    // 笔在文字上点一下就是落一个点：不再为「可能是双击改字」延迟等待（1.9.0 起笔不会唤醒文字框）
     else if (g.type === 'draw' && draft.current) { const d = draft.current, tiny = TWO_POINT.includes(d.tool) && Math.hypot(d.pts[3] - d.pts[0], d.pts[4] - d.pts[1]) < .003; if (!tiny) { st.addStroke(ikey, d); if (d.obj) { setSelection([d.id]); if (author === 'teacher') st.setShared({ tool: 'select' }); } } }
-    gesture.current = null; draft.current = null; preview.current = []; lasso.current = null; dirty.current = true;
+    gesture.current = null; draft.current = null; preview.current = []; lasso.current = null; circleAt.current = null; dirty.current = true;
   };
-  const textAt = (p: Point) => [...all()].reverse().find((s) => s.tool === 'text' && editable(s) && hit(s, p.x, p.y, 4 / Math.max(1, px.w)));
-  const flushTap = () => { const t = pendingTap.current; if (!t) return; clearTimeout(t.timer); pendingTap.current = null; useStore.getState().addStroke(ikey, t.stroke); };
+  // 只认紧贴文字包围盒的点击（容差见 draw.ts 的 TEXT_HIT_PAD），旁边写新字不会召回旧框
+  const textAt = (p: Point) => [...all()].reverse().find((s) => s.tool === 'text' && editable(s) && hit(s, p.x, p.y, 0));
+  /** 记下这一下，返回它和上一下是否构成双击（时间够近、位置够近） */
+  const isDouble = (p: Point) => {
+    const now = performance.now(), lt = lastTap.current; lastTap.current = { t: now, x: p.x, y: p.y };
+    return !!lt && now - lt.t < DBL_MS && Math.hypot(p.x - lt.x, p.y - lt.y) < 14 / Math.max(1, px.w);
+  };
+  /** 文字工具双击旧文字：第一下已经弹出的空白新框直接丢掉（不留空框），再打开旧文字 */
+  const reopenFromTap = (t: Stroke, e: { preventDefault(): void }) => {
+    const cur = textRef.current;
+    if (cur && !cur.edit && !cur.value.trim()) cancelText(); else if (cur) commitText();
+    lastTap.current = null; openEdit(t, e);
+  };
   const openEdit = (t: Stroke, e: { preventDefault(): void }) => {
     e.preventDefault(); cancelGesture(); focusedCanvas = token.current;
     if (t.tex) { if (author === 'teacher' && ROLE !== 'student') useFormula.getState().open({ ikey, ids: [t.id], actor: author }); return; }
@@ -387,7 +413,11 @@ export function InkLayer(props: Props) {
     {snap && <div className="snap-flash" style={{ left: snap.x * 100 + '%', top: snap.y / ratio * 100 + '%' }} />}
     {text && <textarea autoFocus className={'ink-text' + (text.edit ? ' editing' : '')} style={{ left: text.x * 100 + '%', top: text.y / ratio * 100 + '%', fontSize: Math.max(16, (text.edit?.size ?? size) * 8) * px.w / 1000, color: resolveColor(text.edit?.color ?? color, boardSkin, onPage) }} value={text.value} placeholder={text.edit ? '修改文字，点空白处完成；清空就删除' : '输入文字，Ctrl+Enter 完成'} rows={Math.max(1, text.value.split('\n').length)}
       ref={(el) => { if (el && document.activeElement !== el && performance.now() - textOpened.current < 400) requestAnimationFrame(() => { if (!el.isConnected) return; el.focus({ preventScroll: true }); if (text.edit) el.setSelectionRange(el.value.length, el.value.length); }); }}
-      onPointerDown={(e) => e.stopPropagation()} onChange={(e) => { const next = { ...text, value: e.target.value }; setText(next); sendLive(textStroke(next)); }} onBlur={textBlur}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        // 文字工具单击旧文字会在上面弹出新框，第二下就落在这个空白新框里：这里接住双击，改去编辑底下的旧文字
+        if (tool === 'text' && !text.edit && !text.value) { const p = point(e); if (isDouble(p)) { const t = textAt(p); if (t) reopenFromTap(t, e); } }
+      }} onChange={(e) => { const next = { ...text, value: e.target.value }; setText(next); sendLive(textStroke(next)); }} onBlur={textBlur}
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') cancelText(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commitText(); }} />}
     {layer === 'private' && ROLE !== 'student' && selectedList.length > 0 && createPortal(<div className="obj-private-editor"><SelectionEditor ikey={ikey} strokes={selectedList} actor={author} onClose={() => setSelection([])} onSelection={(ids) => setSelection(ids)} /></div>, document.body)}
   </div>;

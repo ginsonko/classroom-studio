@@ -11,6 +11,9 @@ export const OBJ_KINDS = [
   // 电路
   'battery', 'resistor', 'rheostat', 'bulb', 'switch', 'ammeter', 'voltmeter', 'galvanometer', 'capacitor',
   'inductor', 'diode', 'motor', 'power-ac', 'junction', 'wire',
+  // 原理与仪器（静态示意图，不参与仿真；画法见 drawPhysDiag.ts）
+  'diag-oscilloscope', 'diag-dc-motor', 'diag-galvanometer-3d', 'diag-velocity-selector', 'diag-mass-spectrometer', 'diag-cyclotron',
+  'diag-mhd', 'diag-hall', 'diag-photoelectric', 'diag-energy-levels', 'diag-ac-generator', 'diag-flowmeter',
   // 数学：平面
   'm-segment', 'm-ray', 'm-line', 'm-angle', 'm-triangle', 'm-polygon', 'm-circle', 'm-arc', 'm-sector', 'm-axes', 'm-numberline', 'm-grid',
   // 数学：曲线

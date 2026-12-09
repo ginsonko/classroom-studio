@@ -48,6 +48,8 @@ function persist() {
 export function setAuto(p: Partial<AutoSettings>) { useAuto.setState((s) => ({ settings: cleanSettings({ ...s.settings, ...p }) })); persist(); }
 function log(item: Omit<LogItem, 'id' | 'at'>) { useAuto.setState((s) => ({ log: [...s.log, { ...item, id: sid(), at: nowIso() }].slice(-300) })); persist(); }
 function markDone(key: string) { useAuto.setState((s) => ({ done: [...s.done.filter((k) => k !== key), key].slice(-3000) })); persist(); }
+/** 重新分析完成后允许此前失败的课后任务补跑。 */
+export function reopenLesson(studentId: string, date: string) { useAuto.setState(s => ({ done: s.done.filter(k => k !== `lesson:${studentId}:${date}`) })); persist(); }
 export function clearLog() { useAuto.setState({ log: [] }); persist(); }
 
 /** 开启前检查：必须先配好 AI */
@@ -99,7 +101,8 @@ async function afterLesson(l: DueLesson, s: AutoSettings, cfgOnline: boolean, ro
     }
   }
   if (s.lesson) {
-    const { note, warning } = await buildLessonNote({ studentId: st.id, name: st.name, date: l.date, topic: l.topic, minutes: l.minutes, homework, groupId: l.groupId });
+    const latest = rowsOfLesson(rows, l).map(r => r.analysis).filter(a => a && !a.error).sort((a, b) => b!.at.localeCompare(a!.at))[0];
+    const { note, warning } = await buildLessonNote({ studentId: st.id, name: st.name, date: l.date, topic: l.topic, minutes: l.minutes, homework, groupId: l.groupId, analysisAt: latest?.at, notes: latest?.fullText });
     saveLesson(note);
     const out = await lessonDocument(note, st.name, ['png', 'pdf']);
     files.push(...out.out);
@@ -214,7 +217,7 @@ export async function makePrep(o: { studentId: string; topic: string; date: stri
 async function lessonsRound(s: AutoSettings, main: AfterSettings | null, cfgOnline: boolean, o: { homework: boolean }) {
   const st = useStore.getState(), now = new Date(), done = new Set(useAuto.getState().done), data = useStudy.getState().data;
   const rows = host.electron ? await host.call<RecordRow[]>('recordings').catch(() => [] as RecordRow[]) : [];
-  const due = [...dueLessons(now, st.slots, st.students, data, done)];
+  const due = [...dueLessons(now, st.slots, st.students, data, done, rows)];
   for (const l of recordedLessons(rows, st.students, data, done, now.getTime(), quietRecords)) if (!due.some((x) => x.key === l.key)) due.push(l);
   const run: AutoSettings = { ...s, lesson: summaryOn(s, main), homework: o.homework, original: o.homework && s.original };
   for (const l of due) {

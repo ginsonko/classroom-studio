@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('csHost',{
  // 原生文件拖拽：在 onDragStart 中同步发往主进程调用 webContents.startDrag，支持直接拖入电脑版微信发送
  startDrag:payload=>ipcRenderer.send('cs:startDrag',payload),
  pathForFile:f=>{const p=webUtils.getPathForFile(f);if(p)sync('dropPath',p);return p||null;},
- convert:async(p,progress)=>{const id=crypto.randomUUID(),off=on('cs:event',e=>{if(e.type==='convert'&&e.id===id)progress?.(e.progress);});try{return await call('convert',{path:p,id});}finally{off();}},
+ convert:async(p,progress,opts)=>{const id=crypto.randomUUID(),off=on('cs:event',e=>{if(e.type==='convert'&&e.id===id)progress?.(e.progress);});try{return await call('convert',{path:p,id,...(opts||{})});}finally{off();}},
  openStudentWindow:()=>void call('student'),displays:()=>call('displays'),placeStudent:(id,fullscreen)=>void call('placeStudent',{id,fullscreen}),
  revealInFolder:p=>void call('reveal',p),openDock:()=>void call('dock'),persist:v=>call('persist',v),
  busPost:m=>ipcRenderer.send('cs:bus',m),onBus:fn=>on('cs:bus',fn),call,onEvent:fn=>on('cs:event',fn),

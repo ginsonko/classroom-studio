@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, FlipHorizontal2, RefreshCw, RotateCcw, RotateCw, Sigma, Trash2, X } from 'lucide-react';
+import { Copy, FlipHorizontal2, Plus, RefreshCw, RotateCcw, RotateCw, Sigma, Trash2, X } from 'lucide-react';
 import { PEN_COLORS, useStore } from '../../lib/store';
+import { normalizeHex } from '../../lib/palette';
+import { CustomColorPicker } from '../../ui/CustomColor';
+import { cleanArc, isRoundCircle } from '../../ink/circle';
 import type { Author, Stroke } from '../../lib/types';
 import { duplicateStroke, flipImage, turnImage, withObject } from '../../ink/geometry';
 import { libOfKind, OBJECT_CATALOG, OBJECT_LIBS, updateObject, type PropSpec } from '../catalog';
@@ -22,12 +25,35 @@ function TextProp({ value, field, onCommit }: { value: string; field: PropSpec; 
   return <label className="obj-field obj-label"><span>{field.label}</span><input value={text} maxLength={200} onChange={(e) => setText(e.target.value)} onBlur={() => { if (cancelled.current) { cancelled.current = false; setText(value); } else if (text !== value) onCommit(text); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { cancelled.current = true; e.currentTarget.blur(); } }} /></label>;
 }
 
+/**
+ * 选中单个正圆时：标出圆心 O、只画一段圆弧（粒子在磁场里的偏转轨迹）。
+ * 圆弧角度按课本：0° 向右、逆时针为正；比如从正下方入射、向右偏转四分之一圈填 270 → 360。
+ */
+function CircleProps({ stroke, onChange }: { stroke: Stroke; onChange: (patch: Partial<Stroke>) => void }) {
+  const arc = stroke.arc;
+  const setArc = (a0: number, a1: number) => onChange({ arc: cleanArc(a0, a1) });
+  return <>
+    <div className="obj-section">圆心与圆弧</div>
+    <label className="obj-check"><input type="checkbox" checked={!!stroke.showCenter} onChange={(e) => onChange({ showCenter: e.target.checked })} />标出圆心 O{arc ? '（带两端半径虚线）' : ''}</label>
+    <label className="obj-check"><input type="checkbox" checked={!!arc} onChange={(e) => onChange({ arc: e.target.checked ? [0, 180] : undefined })} />只画一段圆弧（偏转轨迹）</label>
+    {arc && <div className="obj-arc">
+      <Numeric value={arc[0]} field={{ key: 'a0', label: '起始角', unit: '°', min: -720, max: 720, step: 15 }} onCommit={(v) => setArc(v, arc[1])} />
+      <Numeric value={arc[1]} field={{ key: 'a1', label: '终止角', unit: '°', min: -720, max: 720, step: 15 }} onCommit={(v) => setArc(arc[0], v)} />
+    </div>}
+    {arc && <p className="obj-hint">0° 向右、逆时针为正（90° 朝上）。起止角相差 360° 就是整圆。</p>}
+  </>;
+}
+
 export function SelectionEditor({ ikey, strokes, actor = 'teacher', onClose, onSelection }: { ikey: string; strokes: Stroke[]; actor?: Author; onClose: () => void; onSelection?: (ids: string[]) => void }) {
   const single = strokes.length === 1 ? strokes[0] : null, object = single?.obj;
   const edit = useStore((s) => s.editInk);
   const [label, setLabel] = useState(object?.label ?? single?.text ?? '');
   useEffect(() => setLabel(object?.label ?? single?.text ?? ''), [single?.id, object?.label, single?.text]);
   const images = strokes.filter((s) => s.tool === 'image'), allImages = images.length === strokes.length;
+  const [picking, setPicking] = useState(false);
+  // 选中的笔迹都是同一个自定义色（#hex）时，「+」按钮显示这个颜色
+  const customColor = strokes.length && strokes.every((s) => s.color === strokes[0].color) && !PEN_COLORS.some((c) => c.id === strokes[0].color) ? normalizeHex(strokes[0].color) : null;
+  const circle = !!single && isRoundCircle(single);
   const update = (patch: Partial<PhysObj>) => { if (single && object) edit(ikey, { upsert: [withObject(single, updateObject(object, patch))] }, actor); };
   const setLabelValue = () => { if (object) { if (label !== (object.label ?? '')) update({ label }); } else if (single && ['text', 'force', 'axes'].includes(single.tool) && label !== single.text) edit(ikey, { upsert: [{ ...single, text: label }] }, actor); };
   if (!strokes.length) return null;
@@ -52,7 +78,10 @@ export function SelectionEditor({ ikey, strokes, actor = 'teacher', onClose, onS
         {images.some((s) => s.rot || s.flip) && <button className="obj-turn-reset" onClick={() => edit(ikey, { upsert: images.map((s) => ({ ...s, rot: undefined, flip: undefined })) }, actor)}>恢复原样</button>}
         <p className="obj-hint">也可以拖选择框上方的圆点自由旋转，按住 Shift 每次转 15°。</p>
       </>}
-      {!allImages && <><div className="obj-section">线条颜色</div><div className="obj-colors">{PEN_COLORS.map((c) => <button key={c.id} aria-label={'改为' + c.name + '色'} title={c.name} style={{ background: c.dark }} className={strokes.every((s) => s.color === c.id) ? 'on' : ''} onClick={() => edit(ikey, { upsert: strokes.map((s) => ({ ...s, color: c.id })) }, actor)} />)}</div>
+      {circle && single && <CircleProps stroke={single} onChange={(patch) => edit(ikey, { upsert: [{ ...single, ...patch }] }, actor)} />}
+      {!allImages && <><div className="obj-section">线条颜色</div><div className="obj-colors">{PEN_COLORS.map((c) => <button key={c.id} aria-label={'改为' + c.name + '色'} title={c.name} style={{ background: c.dark }} className={strokes.every((s) => s.color === c.id) ? 'on' : ''} onClick={() => edit(ikey, { upsert: strokes.map((s) => ({ ...s, color: c.id })) }, actor)} />)}
+        <button className={'obj-custom' + (customColor ? ' on' : '')} style={customColor ? { background: customColor } : undefined} aria-label="自定义颜色" title="自定义颜色" onClick={() => setPicking(!picking)}><Plus size={12} strokeWidth={2.6} /></button></div>
+      {picking && <div className="obj-custom-pick"><CustomColorPicker color={customColor ?? strokes[0].color} onPick={(hex) => edit(ikey, { upsert: strokes.map((s) => ({ ...s, color: hex })) }, actor)} /></div>}
       {!object && <Numeric value={single?.size ?? 3} field={{ key: 'size', label: '粗细', min: .4, max: 80, step: .1 }} onCommit={(v) => edit(ikey, { upsert: strokes.map((s) => ({ ...s, size: v })) }, actor)} />}</>}
     </div>
     <div className="obj-actions"><button onClick={() => { const copies = strokes.map((s) => ({ ...duplicateStroke(s), author: actor })); edit(ikey, { upsert: copies }, actor); onSelection?.(copies.map((s) => s.id)); }}><Copy size={14} />复制</button>{object && <button onClick={() => update({ rot: 0 })}><RotateCcw size={14} />转正</button>}{actor === 'teacher' && (single?.tex || hasInk(strokes)) && <button className="obj-fx" onClick={() => { useFormula.getState().open({ ikey, ids: strokes.map((s) => s.id), actor }); onClose(); }}><Sigma size={14} />{single?.tex ? '修改公式' : '识别公式'}</button>}<button className="danger" onClick={() => { edit(ikey, { remove: strokes.map((s) => s.id) }, actor); onSelection?.([]); onClose(); }}><Trash2 size={14} />删除</button></div>

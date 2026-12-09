@@ -99,7 +99,12 @@ async function run(a: AutoAction) {
   }
   if (a.type === 'stop') {
     const was = useRecording.getState().status, empty = a.reason === 'idle' && !!was.id && !!was.startedAt && lastSound < was.startedAt && lastActivity < was.startedAt;
-    if (empty) quietRecords.add(was.id!);
+    if (empty) {
+      quietRecords.add(was.id!);
+      try { await host.call('recordPatch', { id: was.id, patch: { quiet: true } }); }
+      catch (e) { toast('空录标记未保存，请在回放页检查：' + (e as Error).message); }
+      useRecording.setState(s => ({ rev: s.rev + 1 }));
+    }
     await stopRecording();
     const err = useRecording.getState().error;
     if (err) { toast('没能自动下课：' + err, { ms: 12000 }); return; }

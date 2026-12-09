@@ -1,0 +1,70 @@
+.analysis-models { margin: 8px 0; padding: 10px 14px; border: 1px solid var(--border, #758da333); border-radius: 12px; background: var(--panel, #1c273512); font-size: 12px; }
+.analysis-models summary,.full-analysis summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.analysis-model-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(200px,1fr)); gap: 12px; margin: 12px 0; }
+.analysis-model-grid label { display: grid; gap: 6px; min-width: 0; }
+.full-analysis { width: 100%; min-width: 0; margin: 12px 0; padding: 14px; border: 1px solid var(--border, #758da333); border-radius: 12px; box-sizing: border-box; }
+.full-analysis h4 { margin: 18px 0 8px; font-size: 13px; }
+.full-analysis p { display: block; line-height: 1.8; overflow-wrap: anywhere; }
+.analysis-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; font-size: 13px; }
+.analysis-meta { opacity: .75; font-size: 12px; }
+.analysis-refresh { padding: 12px; margin: 12px 0; border-radius: 10px; border: 1px solid #d4ac5666; background: #d4ac5612; line-height: 1.8; }
+.analysis-refresh button { margin: 4px 10px 4px 0; }
+.schedule-skips { padding: 12px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+
+/* ── 1.9.0 离线语音组件下载实时进度胶囊与回放页引导卡 ────────────────── */
+.asr-chip-wrap { position: relative; display: inline-flex; align-items: center; }
+.tb-asr-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--accent, #38bdf8) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #38bdf8) 14%, transparent);
+  color: var(--ink, #e5eaf2);
+}
+.tb-asr-chip:hover { background: color-mix(in srgb, var(--accent, #38bdf8) 24%, transparent); }
+.tb-asr-chip.error {
+  border-color: rgba(239, 68, 68, .55); background: rgba(239, 68, 68, .15); color: #fca5a5;
+}
+.tb-asr-chip b { font-size: 11.5px; color: var(--accent, #38bdf8); }
+.asr-chip-pop {
+  position: absolute; top: calc(100% + 6px); left: 0; width: 320px; padding: 12px 14px; z-index: 60;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.asr-chip-pop header { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.asr-chip-pop header b { display: inline-flex; align-items: center; gap: 6px; }
+.asr-pop-step { margin: 0; font-size: 12.5px; line-height: 1.5; }
+.asr-prog-track {
+  width: 100%; height: 7px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--ink, #fff) 12%, transparent);
+}
+.asr-prog-track > i {
+  display: block; height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent, #38bdf8), #22c55e);
+  transition: width .2s ease;
+}
+.asr-pop-meta { display: flex; justify-content: space-between; font-size: 11.5px; opacity: .82; }
+.asr-pop-hint { margin: 0; font-size: 11.5px; opacity: .72; line-height: 1.55; }
+.asr-pop-logs {
+  padding: 6px 8px; border-radius: 6px; font-size: 11px; opacity: .75; line-height: 1.45;
+  background: color-mix(in srgb, var(--ink, #fff) 5%, transparent);
+}
+.asr-chip-pop footer { display: flex; align-items: center; gap: 6px; padding-top: 4px; }
+
+.asr-replay-card {
+  display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; padding: 12px 14px;
+  border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent, #38bdf8) 38%, transparent);
+  background: color-mix(in srgb, var(--accent, #38bdf8) 8%, var(--panel, transparent));
+}
+.asr-replay-card.error { border-color: rgba(239, 68, 68, .48); background: rgba(239, 68, 68, .08); }
+.asr-rc-ico {
+  width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none;
+  background: color-mix(in srgb, var(--accent, #38bdf8) 18%, transparent); color: var(--accent, #38bdf8);
+}
+.asr-replay-card.error .asr-rc-ico { background: rgba(239, 68, 68, .18); color: #f87171; }
+.asr-rc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.asr-rc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.asr-rc-head b { font-size: 13px; }
+.asr-rc-stat { font-size: 12px; opacity: .82; }
+.asr-rc-main small { font-size: 12px; opacity: .78; line-height: 1.5; }
+.asr-rc-err { color: #f87171; opacity: 1 !important; }
+.asr-rc-act { flex: none; display: flex; align-items: center; gap: 6px; }
+.asr-rc-act .btn-cue.pri { background: var(--accent, #38bdf8); color: #091119; font-weight: 600; border-color: transparent; }

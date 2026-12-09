@@ -9,12 +9,21 @@ export interface DirEntry { name: string; path: string; dir: boolean; size: numb
 
 export interface ConvertProgress { stage: 'queued' | 'opening' | 'exporting' | 'done' | 'error'; done?: number; total?: number; message?: string }
 
+export interface ConvertOptions {
+  priority?: 'high' | 'low';
+  progressive?: boolean;
+  fast?: boolean;
+}
+
 /** 把 pptx/ppt/doc/docx 等变成可渲染内容；结果按 (路径, 修改时间, 大小) 缓存在 cacheDir */
 export interface ConvertResult {
   render: 'pdf' | 'images';
   pdf?: string;                                       // render=pdf
-  images?: { path: string; w: number; h: number }[];  // render=images（例如 PPT 每张幻灯片导出 PNG）
+  images?: { path: string; w: number; h: number; pending?: boolean }[];  // render=images（例如 PPT 每张幻灯片导出 PNG，渐进模式下未导出页带 pending）
   cached: boolean;
+  partial?: boolean;                                  // true 表示渐进式首屏已就绪，其余页正在后台推送
+  total?: number;
+  fast?: boolean;                                     // true 表示走内置极速排版兜底
   engine: string;                                     // 'powerpoint' | 'wps' | 'word' | 'passthrough' …
 }
 
@@ -39,7 +48,7 @@ export interface Host {
   startDrag?(payload: { items: { path: string; niceName?: string }[]; lessonKey?: string }): void;
   /** 拖入的 File → 绝对路径（Electron webUtils）；浏览器为 null */
   pathForFile(f: File): string | null;
-  convert(path: string, onProgress?: (p: ConvertProgress) => void): Promise<ConvertResult>;
+  convert(path: string, onProgress?: (p: ConvertProgress) => void, opts?: ConvertOptions): Promise<ConvertResult>;
   openStudentWindow(): void;
   displays(): Promise<DisplayInfo[]>;
   placeStudent(displayId: number, fullscreen: boolean): void;

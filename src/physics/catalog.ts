@@ -1,9 +1,10 @@
 import { OBJ_KINDS, type ObjKind, type PhysObj } from './model';
 import { mathAspect } from './drawMath';
 import { CHEM_SIZE } from './drawChem';
+import { DIAG_SIZE } from './drawPhysDiag';
 
 export type ObjLib = 'physics' | 'math' | 'chem';
-export type ObjGroup = 'mechanics' | 'fields' | 'circuit' | 'plane' | 'curve' | 'solid' | 'vessel' | 'measure' | 'support';
+export type ObjGroup = 'mechanics' | 'fields' | 'circuit' | 'apparatus' | 'plane' | 'curve' | 'solid' | 'vessel' | 'measure' | 'support';
 export interface PropSpec { key: string; label: string; unit?: string; min?: number; max?: number; step?: number; type?: 'boolean' | 'text' }
 export interface CatalogItem { kind: ObjKind; name: string; group: ObjGroup; w: number; h: number; props: PhysObj['props']; fields: PropSpec[]; hint?: string }
 export const OBJECT_LIBS: { id: ObjLib; name: string; title: string; unit: string; params: string }[] = [
@@ -12,7 +13,7 @@ export const OBJECT_LIBS: { id: ObjLib; name: string; title: string; unit: strin
   { id: 'chem', name: '化学', title: '化学仪器', unit: '种仪器', params: '仪器参数' },
 ];
 export const OBJECT_GROUPS: { id: ObjGroup; name: string; lib: ObjLib }[] = [
-  { id: 'mechanics', name: '力学', lib: 'physics' }, { id: 'fields', name: '电磁场', lib: 'physics' }, { id: 'circuit', name: '电路', lib: 'physics' },
+  { id: 'mechanics', name: '力学', lib: 'physics' }, { id: 'fields', name: '电磁场', lib: 'physics' }, { id: 'circuit', name: '电路', lib: 'physics' }, { id: 'apparatus', name: '原理与仪器', lib: 'physics' },
   { id: 'plane', name: '平面图形', lib: 'math' }, { id: 'curve', name: '函数与曲线', lib: 'math' }, { id: 'solid', name: '立体图形', lib: 'math' },
   { id: 'vessel', name: '容器', lib: 'chem' }, { id: 'measure', name: '计量与分离', lib: 'chem' }, { id: 'support', name: '加热与连接', lib: 'chem' },
 ];
@@ -51,8 +52,9 @@ export const OBJECTS: CatalogItem[] = [
   item('car', '汽车', 'mechanics', .19, .095, { ...body, m: 1000 }, dynamic),
   item('boat', '小船', 'mechanics', .22, .10, { ...body, m: 50 }, dynamic),
   item('rocket', '火箭', 'mechanics', .06, .15, { ...body, m: 10 }, dynamic),
-  item('field-b-in', '磁场 · 垂直向里 ×', 'fields', .28, .18, { B: .5, spacing: .035 }, [{ key: 'B', label: '磁感应强度', unit: 'T', min: 0, step: .1 }, { key: 'spacing', label: '图案间距', min: .015, max: .15, step: .005 }]),
-  item('field-b-out', '磁场 · 垂直向外 ·', 'fields', .28, .18, { B: .5, spacing: .035 }, [{ key: 'B', label: '磁感应强度', unit: 'T', min: 0, step: .1 }, { key: 'spacing', label: '图案间距', min: .015, max: .15, step: .005 }]),
+  // circle：默认 false（课本画法只画 × / ·）；旧课件里没有这个属性，读出来也是 false，勾上才恢复带圈的 ⊗ / ⊙
+  item('field-b-in', '磁场 · 垂直向里 ×', 'fields', .28, .18, { B: .5, spacing: .035, circle: false }, [{ key: 'B', label: '磁感应强度', unit: 'T', min: 0, step: .1 }, { key: 'spacing', label: '图案间距', min: .015, max: .15, step: .005 }, { key: 'circle', label: '带外圆圈', type: 'boolean' }]),
+  item('field-b-out', '磁场 · 垂直向外 ·', 'fields', .28, .18, { B: .5, spacing: .035, circle: false }, [{ key: 'B', label: '磁感应强度', unit: 'T', min: 0, step: .1 }, { key: 'spacing', label: '图案间距', min: .015, max: .15, step: .005 }, { key: 'circle', label: '带外圆圈', type: 'boolean' }]),
   item('field-e', '匀强电场 →', 'fields', .28, .18, { E: 100, angle: 0, spacing: .04 }, [{ key: 'E', label: '电场强度', unit: 'N/C', step: 10 }, { key: 'angle', label: '方向（0 右 · 90 上 · −90 下）', unit: '°', min: -180, max: 180, step: 90 }, { key: 'plates', label: '画成平行板', type: 'boolean' }, { key: 'spacing', label: '电场线间距', min: .015, max: .15, step: .005 }]),
   item('charge-pos', '正电荷', 'fields', .055, .055, { ...body, m: .01, q: 1e-6 }, [mass, { key: 'q', label: '电荷量', unit: 'C', step: 1e-6 }, ...velocity]),
   item('charge-neg', '负电荷', 'fields', .055, .055, { ...body, m: .01, q: -1e-6 }, [mass, { key: 'q', label: '电荷量', unit: 'C', step: 1e-6 }, ...velocity]),
@@ -75,9 +77,35 @@ export const OBJECTS: CatalogItem[] = [
   item('power-ac', '交流电源', 'circuit', .11, .065, { U: 220, frequency: 50 }, [{ key: 'U', label: '有效电压', unit: 'V', step: 1 }, { key: 'frequency', label: '频率', unit: 'Hz', min: 0, step: 1 }]),
   item('junction', '接线点', 'circuit', .025, .025, {}, []),
   item('wire', '导线', 'circuit', .20, .012, {}, []),
+  ...DIAG_ITEMS(),
   ...MATH_ITEMS(),
   ...CHEM_ITEMS(),
 ];
+
+/** 原理与仪器：宽度固定，高度按 DIAG_SIZE 的模型比例算（画法里会等比塞进外框，比例对了才不留白） */
+function DIAG_ITEMS(): CatalogItem[] {
+  const yes = (key: string, label: string): PropSpec => ({ key, label, type: 'boolean' });
+  const labels = yes('labels', '标注文字');
+  const g = (kind: ObjKind, name: string, props: PhysObj['props'], fields: PropSpec[], w = .36): CatalogItem => {
+    const [mw, mh] = DIAG_SIZE[kind];
+    return item(kind, name, 'apparatus', w, w * mh / mw, { labels: true, ...props }, [labels, ...fields]);
+  };
+  const swing = (key: string, label: string): PropSpec => ({ key, label, min: -1, max: 1, step: .1 });
+  return [
+    g('diag-oscilloscope', '示波管', { uy: .6, ux: .4 }, [swing('uy', 'YY′ 偏转（−1 ~ 1）'), swing('ux', 'XX′ 偏转（−1 ~ 1）')], .4),
+    g('diag-dc-motor', '直流电动机', { force: true }, [yes('force', '画安培力 F')]),
+    g('diag-galvanometer-3d', '磁电式电流表', { crossSection: false, deflect: .35 }, [yes('crossSection', '画横截面（辐向磁场）'), swing('deflect', '指针偏转（−1 ~ 1）')], .3),
+    g('diag-velocity-selector', '速度选择器', { force: true }, [yes('force', '画受力和速度')]),
+    g('diag-mass-spectrometer', '质谱仪', { selector: true, ratio: 1.5 }, [yes('selector', '带速度选择器'), { key: 'ratio', label: '两种粒子半径比', min: 1, max: 2.2, step: .1 }]),
+    g('diag-cyclotron', '回旋加速器', { turns: 4 }, [{ key: 'turns', label: '轨迹圈数', min: 2, max: 8, step: 1 }]),
+    g('diag-mhd', '磁流体发电机', { circuit: true }, [yes('circuit', '接外电路 R')]),
+    g('diag-hall', '霍尔元件', { nType: true }, [yes('nType', '载流子是电子（N 型）')]),
+    g('diag-photoelectric', '光电效应实验', { reverse: false }, [yes('reverse', '加反向电压（测遏止电压）')], .34),
+    g('diag-energy-levels', '氢原子能级图', { series: 2, absorb: false }, [{ key: 'series', label: '跃迁（0 无 · 1 莱曼 · 2 巴耳末 · 3 都画）', min: 0, max: 3, step: 1 }, yes('absorb', '画成吸收（向上跃迁）')], .32),
+    g('diag-ac-generator', '交流发电机', {}, []),
+    g('diag-flowmeter', '电磁流量计', {}, []),
+  ];
+}
 
 function MATH_ITEMS(): CatalogItem[] {
   const names = (label = '字母（空格分隔，留空不标）'): PropSpec => ({ key: 'names', label, type: 'text' });
@@ -171,7 +199,8 @@ export function updateObject(o: PhysObj, patch: Partial<PhysObj>): PhysObj {
   return out;
 }
 
-/** 拖出来时保持比例的器材：等比的数学图形和化学仪器（导管除外） */
+/** 拖出来时保持比例的器材：等比的数学图形、化学仪器（导管除外）和「原理与仪器」示意图 */
 export function keepsAspect(o: PhysObj): boolean {
+  if (o.kind.startsWith('diag-')) return true;
   return libOfKind(o.kind) === 'math' ? mathAspect(o) !== null : libOfKind(o.kind) === 'chem' && o.kind !== 'c-tube';
 }

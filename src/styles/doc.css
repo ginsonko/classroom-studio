@@ -137,3 +137,24 @@
 .si-row.guess .si-half { color: #2b1d00; background: #f5c25b; box-shadow: none; }.lib-seg { display: flex; gap: 4px; margin: 2px 8px 6px; padding: 2px; border-radius: 8px; background: var(--bg-2); }
 .lib-seg button { flex: 1; height: 24px; border-radius: 6px; color: var(--fg-2); font-size: 12px; }
 .lib-seg button.on { background: var(--bg-4); color: var(--fg-0); font-weight: 600; }
+
+/* 1.9.0 PPT 边转边看温和骨架、极速模式兜底按钮、资料库已缓存小绿点与提前缓存按钮 */
+.doc-loading.doc-pending { background: linear-gradient(180deg, #f8f9fb 0%, #f1f3f8 100%); gap: 16px; }
+.doc-skel { width: min(74%, 520px); display: flex; flex-direction: column; gap: 10px; opacity: .75; }
+.doc-skel span { display: block; height: 11px; border-radius: 6px; background: linear-gradient(90deg, #e2e6ef 25%, #eef1f7 50%, #e2e6ef 75%); background-size: 200% 100%; animation: doc-shimmer 1.5s ease-in-out infinite; }
+.doc-skel .doc-skel-h { width: 48%; height: 18px; margin-bottom: 4px; }
+.doc-skel .doc-skel-l.w1 { width: 92%; }
+.doc-skel .doc-skel-l.w2 { width: 78%; }
+.doc-skel .doc-skel-l.w3 { width: 62%; }
+.doc-pending-txt { display: inline-flex; align-items: center; gap: 8px; color: #5b6475; font-size: clamp(10px, 2cqw, 13px); }
+@keyframes doc-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+.material-status .ms-fast { background: var(--cue); color: #0b181c; font-weight: 600; padding: 4px 10px; }
+.material-status .ms-fast:hover:not(:disabled) { filter: brightness(1.08); }
+.material-status .ms-fast:disabled { opacity: .65; cursor: default; }
+.lib-ico { position: relative; }
+.lib-cache-dot { position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 50%; background: #3dd68c; box-shadow: 0 0 0 1.5px var(--bg-1); pointer-events: none; }
+.lib-warmbtn { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11px; color: var(--cue); background: var(--cue-soft); white-space: nowrap; }
+.lib-warmbtn:hover:not(:disabled) { filter: brightness(1.1); }
+.lib-warmbtn:disabled { opacity: .55; cursor: default; }
+.lib-warmbtn.done { color: #3dd68c; background: rgba(61, 214, 140, .12); }
+.lib-crumbs .lib-warmbtn + .lib-pinhere, .lib-crumbs .lib-warmbtn + .lib-clear { margin-left: 4px; }

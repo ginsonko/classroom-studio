@@ -81,6 +81,8 @@
 }
 .drail-tab:hover, .dpages-tab:hover { opacity: 1; }
 .drail-tab { left: 0; border-radius: 0 12px 12px 0; padding-left: 9px; }
+/* 1.9.0：教师浮层默认贴在学生画面左边（x 18、y 72 往下），竖中间的标签正好被它盖住、点不到；挪到左上角浮层上方 */
+.drail-tab { top: 14px; transform: none; }
 .dpages-tab { right: 0; border-radius: 12px 0 0 12px; padding-right: 9px; }
 .drail-tab b, .dpages-tab b { font-size: 12px; font-weight: 700; }
 
@@ -211,5 +213,147 @@
 .dtab .x:hover { background: #d9434f; color: #fff; }
 .dtabs-act { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 7px; border-radius: 7px; color: var(--fg-2); font-size: 11.5px; white-space: nowrap; }
 .dtabs-act:hover:not(:disabled) { background: var(--bg-3); color: var(--fg-0); }
+.dtabs-act.on { background: var(--cue-soft); color: var(--cue); }
 .dtabs-act:disabled { opacity: .4; }
 .dtabs-limit { flex: none; margin-left: auto; height: 24px; padding: 0 4px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg-2); color: var(--fg-2); font-size: 11px; }
+.dtabs-split-wrap { position: relative; display: inline-flex; }
+
+/* ── 1.9.0 学生界面简洁快速的左右分屏（三种模式 + 6px 可拖分割线） ── */
+.desk.is-split { display: flex; align-items: stretch; background: #0c0e13; }
+.desk-pane { position: relative; height: 100%; min-width: 0; overflow: hidden; flex: none; }
+.desk-pane.active { box-shadow: inset 0 2px 0 0 rgba(79, 195, 255, .85); }
+.desk-divider {
+  flex: none;
+  width: 6px;
+  height: 100%;
+  position: relative;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  background: #171a22;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, .07), inset -1px 0 0 rgba(255, 255, 255, .07);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background .15s;
+}
+.desk-divider:hover, .desk-divider.dragging { background: rgba(79, 195, 255, .28); }
+.desk-divider i {
+  display: block;
+  width: 2px;
+  height: 36px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .36);
+  transition: background .15s, height .15s;
+}
+.desk-divider:hover i, .desk-divider.dragging i { background: #74d4ff; height: 48px; }
+
+/* 分屏两侧顶部悬浮控制微栏（平时低调半透明，悬停清晰，不遮挡课件正文） */
+.dpane-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 16px);
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(15, 18, 24, .58);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+  color: #dfe3ea;
+  font-size: 11.5px;
+  opacity: .35;
+  transition: opacity .18s;
+  white-space: nowrap;
+}
+.desk-pane.active .dpane-bar { opacity: .68; box-shadow: inset 0 0 0 1px rgba(79, 195, 255, .38); }
+.desk-pane:hover .dpane-bar, .dpane-bar:focus-within { opacity: 1; }
+/* 右侧分屏微栏靠左停靠，彻底避让学生窗口右上角的「开始上课 / 下课」智能角标，绝不重叠 */
+.desk-pane.right .dpane-bar { left: 12px; transform: none; max-width: calc(100% - 176px); }
+.dpane-t { max-width: 150px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.dpane-nav, .dpane-acts { display: inline-flex; align-items: center; gap: 2px; }
+.dpane-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 22px; height: 20px; padding: 0 4px; border-radius: 999px; color: #dfe3ea; font-size: 11px; }
+.dpane-bar button:hover { background: rgba(255, 255, 255, .16); color: #fff; }
+.dpane-bar button.x:hover { background: #d9434f; }
+.dpane-nav b { padding: 0 3px; font-size: 11px; color: #fff; }
+.desk.compact .dpane-bar { top: 4px; height: 18px; padding: 0 5px; font-size: 9.5px; gap: 3px; }
+.desk.compact .dpane-t { max-width: 84px; }
+.desk.compact .dpane-bar button { min-width: 16px; height: 15px; padding: 0 2px; font-size: 9px; }
+
+.dzoom-row button.on { color: #74d4ff; background: rgba(79, 195, 255, .18); }
+
+/* 三选一分屏快捷菜单 */
+.split-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 206px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(18, 21, 28, .94);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 18px 48px -12px rgba(0, 0, 0, .75), inset 0 0 0 1px rgba(255, 255, 255, .12);
+  color: #e6e9ef;
+  z-index: 80;
+}
+.split-pop.from-top { position: absolute; top: calc(100% + 5px); left: 0; }
+.split-pop > button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  text-align: left;
+  color: #dfe3ea;
+}
+.split-pop > button:hover:not(:disabled) { background: rgba(255, 255, 255, .08); color: #fff; }
+.split-pop > button.on { background: rgba(79, 195, 255, .18); box-shadow: inset 0 0 0 1px rgba(79, 195, 255, .45); color: #fff; }
+.split-pop > button:disabled { opacity: .42; cursor: default; }
+.split-pop > button b { font-size: 12.5px; font-weight: 600; }
+.split-pop > button small { font-size: 11px; color: #96a0b0; }
+.split-pop-foot { display: flex; gap: 4px; padding-top: 4px; margin-top: 2px; border-top: 1px solid rgba(255, 255, 255, .09); }
+.split-pop-foot button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; border-radius: 7px; font-size: 11.5px; background: rgba(255, 255, 255, .07); color: #dfe3ea; }
+.split-pop-foot button:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+.split-pop-foot button.exit:hover { background: #d9434f; color: #fff; }
+
+/* ── 页内无闪框选复制覆盖层（无全屏黑遮罩，保持当前画面原亮度） ── */
+.page-crop-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.page-crop-pill {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 14px;
+  border-radius: 999px;
+  background: rgba(16, 20, 27, .82);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, .6), inset 0 0 0 1px rgba(79, 195, 255, .45);
+  color: #e8f4ff;
+  font-size: 12px;
+}
+.page-crop-pill button { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #c8d3e3; }
+.page-crop-pill button:hover { background: rgba(255, 255, 255, .15); color: #fff; }
+.page-crop-rect {
+  position: absolute;
+  border: 2px dashed #4fc3ff;
+  border-radius: 4px;
+  background: rgba(79, 195, 255, .12);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .25);
+  pointer-events: none;
+}

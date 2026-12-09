@@ -42,6 +42,7 @@ export const tailOf = (s: Pick<LessonSlot, 'start' | 'len'>) => Math.max(0, s.st
 
 /** 这节课是不是在这一天开始 */
 export function onDate(slot: LessonSlot, date: Date) {
+  if (slot.skipDates?.includes(dateKey(date))) return false;
   if (slot.repeat || !slot.date) return slot.day === (date.getDay() + 6) % 7 && (!slot.date || dateKey(date) >= slot.date);
   return slot.date === dateKey(date);
 }
@@ -65,7 +66,10 @@ export function nextSlot(slots: LessonSlot[], now: Date) {
       if (pk > -s.len && (!s.date || dateKey(prev) >= s.date)) { date.setTime(prev.getTime()); k = pk; }
       else if (k <= -s.len) { date.setDate(date.getDate() + 7); k = (date.getTime() - now.getTime()) / 3600000; }
     }
-    return k > -s.len ? [{ s, k, date }] : [];
+    if (s.repeat || !s.date) {
+      while (s.skipDates?.includes(dateKey(date))) { date.setDate(date.getDate() + 7); k = (date.getTime() - now.getTime()) / 3600000; }
+    }
+    return k > -s.len && onDate(s, date) ? [{ s, k, date }] : [];
   }).sort((a, b) => a.k - b.k)[0];
 }
 

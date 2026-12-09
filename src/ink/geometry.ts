@@ -79,6 +79,11 @@ export function rotateStroke(s: Stroke, center: Point, angle: number): Stroke {
   if (!canRotate(s)) return s;
   let pts = s.pts, tool = s.tool;
   const b = bounds(pts);
+  // 带圆心标记 / 圆弧的正圆：转圆不改形状，只挪圆心、把圆弧起止角跟着转（画布顺时针为正，课本角度逆时针为正）
+  if (s.tool === 'ellipse' && (s.arc || s.showCenter || s.circleMode === 'center' || s.circleMode === 'tangent') && Math.abs((b.x1 - b.x0) - (b.y1 - b.y0)) <= Math.max(b.x1 - b.x0, b.y1 - b.y0) * .02) {
+    const r = (b.x1 - b.x0) / 2, [x, y] = xy((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2), deg = angle * 180 / Math.PI;
+    return { ...s, pts: [x - r, y - r, .5, x + r, y + r, .5], arc: s.arc ? [s.arc[0] - deg, s.arc[1] - deg] : undefined };
+  }
   if (s.tool === 'rect') { pts = [b.x0, b.y0, .5, b.x1, b.y0, .5, b.x1, b.y1, .5, b.x0, b.y1, .5]; tool = 'poly'; }
   if (s.tool === 'triangle') { pts = s.shape === 'plain' ? [b.x0, b.y1, .5, b.x1, b.y1, .5, (b.x0 + b.x1) / 2, b.y0, .5] : [b.x0, b.y1, .5, b.x1, b.y1, .5, b.x1, b.y0, .5]; tool = 'poly'; }
   if (s.tool === 'ellipse') { pts = Array.from({ length: 64 }, (_, i) => { const a = i * Math.PI / 32; return [(b.x0 + b.x1) / 2 + (b.x1 - b.x0) / 2 * Math.cos(a), (b.y0 + b.y1) / 2 + (b.y1 - b.y0) / 2 * Math.sin(a), .5]; }).flat(); tool = 'poly'; }

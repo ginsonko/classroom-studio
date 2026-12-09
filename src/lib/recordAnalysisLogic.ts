@@ -10,7 +10,7 @@ export const MAX_FRAMES = 12;
 export const MAX_PAGES = 120;
 /** 有课堂原话时多截几张：学生开口答题的时刻也截 */
 export const MAX_FRAMES_VOICE = 18;
-export const BATCH = 6;
+export const BATCH = 4;
 const GAP = 20;
 
 const mmss = (t: number) => { const s = Math.max(0, Math.floor(t)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };

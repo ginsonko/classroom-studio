@@ -10,8 +10,10 @@ export const DEFAULT_LIMIT = 10;
 /** 笔迹键 → 课件 id（键是「课件 id#页码」，课件 id 里可能有冒号，但不会有 #） */
 export const matOfKey = (key: string) => key.slice(0, key.lastIndexOf('#'));
 
-export function deskIds(pgmMatId: string, desk: DeskWin[] | undefined): Set<string> {
-  return new Set([pgmMatId, ...(desk ?? []).map((w) => w.id)]);
+export function deskIds(pgmMatId: string, desk: DeskWin[] | undefined, extraId?: string): Set<string> {
+  const s = new Set([pgmMatId, ...(desk ?? []).map((w) => w.id)]);
+  if (extraId) s.add(extraId);
+  return s;
 }
 
 export const topZ = (desk: DeskWin[]) => desk.reduce((m, w) => Math.max(m, w.z), 0);
@@ -43,6 +45,22 @@ export function trimDesk(desk: DeskWin[], keep: string, limit: number): DeskWin[
   if (extra <= 0) return desk;
   const drop = new Set(docs.filter((w) => w.id !== keep).sort((a, b) => a.at - b.at).slice(0, extra).map((w) => w.id));
   return desk.filter((w) => !drop.has(w.id));
+}
+
+/** 最近用过的课件（不是黑板的那些：文档、PPT、演示、网页…），exceptId 是当前项、不算在内 */
+export function latestDoc(desk: DeskWin[], exceptId?: string): DeskWin | undefined {
+  return desk.filter((w) => w.mat.kind !== 'board' && w.id !== exceptId).sort((a, b) => b.at - a.at)[0];
+}
+
+/**
+ * 「课件 ↔ 黑板」互切（浮层按钮、Alt+B）要去的那一项：
+ * 当前在黑板（普通 / 长黑板都算）→ 最近用过的课件，没有打开的课件返回 null；
+ * 当前在课件 → 最近用过的那块黑板（不分普通 / 长黑板），一块都没有就回垫底黑板。
+ */
+export function swapTarget(desk: DeskWin[], current: Material): { id: string; to: 'doc' | 'board' } | null {
+  if (current.kind === 'board') { const d = latestDoc(desk, current.id); return d ? { id: d.id, to: 'doc' } : null; }
+  const b = desk.filter((w) => w.mat.kind === 'board' && w.id !== current.id).sort((a, c) => c.at - a.at)[0];
+  return { id: b?.id ?? BASE, to: 'board' };
 }
 
 /** 最近用过的那块黑板（long = 长黑板 / 普通黑板），没有返回 undefined */

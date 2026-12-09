@@ -5,13 +5,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PageThumb } from '../ui/PageThumb';
 import {
-  ArrowUpToLine, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, Eraser, Eye, EyeOff, ImageDown, ScrollText, GripVertical, LayoutGrid, Lock, LockOpen,
+  ArrowUpToLine, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, Eraser, Eye, EyeOff, FileText, ImageDown, Layers, Presentation, ScrollText, GripVertical, LayoutGrid, Lock, LockOpen,
   Minimize2, Pause, Play, Plus, Redo2, RotateCcw, Scissors, Trash2, Undo2, X,
 } from 'lucide-react';
 import { snipToBoard } from '../ink/pasteImage';
 import { addBoardPage, defaultView, inkKey, stepView, useStore } from '../lib/store';
 import { boardMaterial } from '../lib/library';
 import { isLong, screenLabel } from '../lib/longBoard';
+import { deskOrder, latestDoc, pageLabel } from '../lib/desk';
+import { isSwapKey, swapBoardDoc } from '../stage/boardSwap';
 import { seekLastInk, seekLong } from '../stage/longNav';
 import { StepToggle } from '../stage/StepToggle';
 import { saveBoard, saveBoardPdf, type ExportMode } from '../ink/boardExport';
@@ -82,7 +84,8 @@ function useWindowShape(rail: React.RefObject<HTMLElement | null>, mini: boolean
       queued = false;
       // 弹层（工具 flyout、器材库、参数编辑）打开时整窗可见可点：弹层是 position:fixed，
       // 且有阴影和动画，逐个测量会被裁掉；点弹层外的透明处会关闭弹层，和普通弹出菜单一致。
-      const popOpen = [...document.querySelectorAll<HTMLElement>('.tp-fly, .obj-pop, [data-ink-pop]')].some((el) => el.getClientRects().length > 0);
+      // .tdock-docs：「已开课件」快切菜单（也带 data-ink-pop，这里写明是防止以后改了属性就点穿到学生窗口）
+      const popOpen = [...document.querySelectorAll<HTMLElement>('.tp-fly, .obj-pop, [data-ink-pop], .tdock-docs')].some((el) => el.getClientRects().length > 0);
       const rects = popOpen
         ? [{ x: 0, y: 0, width: innerWidth, height: innerHeight }]
         : [...document.querySelectorAll<HTMLElement>('.tdock, .tdock-mini, .tip')].map(bounds);
@@ -156,6 +159,11 @@ export function DockApp() {
   }, [zoom, applied, room, mini]);
   useWindowShape(rail, mini);
   useInputLog();
+  // 浮层拿到键盘焦点时（弹层里打字、刚点完按钮）Alt+B 也能互切课件 / 黑板
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if ((e.target as HTMLElement).closest?.('input,textarea,[contenteditable]') || !isSwapKey(e)) return; e.preventDefault(); swapBoardDoc(); };
+    addEventListener('keydown', k); return () => removeEventListener('keydown', k);
+  }, []);
 
   const grab = (e: React.PointerEvent) => {
     if ((e.target as Element).closest('button')) return;
@@ -287,16 +295,30 @@ function InkRows({ zoom, applied, onZoom }: { zoom: number; applied: number; onZ
   const [zoomMenu, setZoomMenu] = useState(false);
   const pgm = useStore((s) => s.pgm);
   const mat = useStore((s) => s.pgmMat);
+  const splitView = useStore((s) => s.splitView);
+  const desk = useStore((s) => s.desk);
   const studentTools = useStore((s) => s.studentTools);
   const st = useStore.getState;
-  const key = inkKey(pgm.materialId, pgm.page);
+  // 左右分屏激活右侧时，撤销 / 重做 / 清笔迹 / 翻页同步作用于当前激活侧，不误撤另一半屏幕的板书
+  const rightActive = !!splitView && splitView.activeSide === 'right';
+  const activeMat = rightActive
+    ? (splitView.kind === 'same' ? mat : (desk.find((w) => w.id === splitView.rightId)?.mat ?? mat))
+    : mat;
+  const activeView = rightActive
+    ? (splitView.rightView ?? desk.find((w) => w.id === activeMat.id)?.view ?? defaultView(activeMat))
+    : pgm;
+  const key = inkKey(activeView.materialId, activeView.page);
+  const stepActive = (dir: 1 | -1) => {
+    if (splitView) st().stepSplitSide(splitView.activeSide, dir);
+    else st().setShared({ pgm: stepView(mat, pgm, dir), selectedInk: null });
+  };
   const counter = useRef<HTMLButtonElement>(null);
   const [grid, setGrid] = useState(false), [snip, setSnip] = useState(false);
   const guard = useStore((s) => s.answerGuard !== false);
   const spotlight = useStore((s) => s.spotlight);
   const curtain = useStore((s) => s.curtain);
-  useEffect(() => setGrid(false), [mat.id]);
-  const long = isLong(mat), screen = long ? screenLabel(mat, pgm).replace(' 屏', '').split(' / ') : [];
+  useEffect(() => setGrid(false), [activeMat.id]);
+  const long = isLong(activeMat), screen = long ? screenLabel(activeMat, activeView).replace(' 屏', '').split(' / ') : [];
   const saveBtn = useRef<HTMLButtonElement>(null);
   const [saveMenu, setSaveMenu] = useState(false), [saving, setSaving] = useState(false), [saved, setSaved] = useState(false);
   useEffect(() => setSaveMenu(false), [mat.id]);
@@ -308,6 +330,7 @@ function InkRows({ zoom, applied, onZoom }: { zoom: number; applied: number; onZ
   };
   return (
     <>
+      <BoardSwapRow />
       <div className="tdock-row">
         <button className="tp-b" onClick={() => st().undo(key, 'teacher')} data-tip="撤销 Ctrl+Z"><Undo2 size={17} /></button>
         <button className="tp-b" onClick={() => st().redo(key, 'teacher')} data-tip="重做 Ctrl+Shift+Z"><Redo2 size={17} /></button>
@@ -315,20 +338,29 @@ function InkRows({ zoom, applied, onZoom }: { zoom: number; applied: number; onZ
       </div>
       {long ? (
         <div className="tdock-row tdock-pager">
-          <button className="tp-b" onClick={() => st().setShared({ pgm: stepView(mat, pgm, -1), selectedInk: null })} data-tip="往上半屏 ↑（学生画面上用滚轮也行）"><ChevronUp size={18} /></button>
+          <button className="tp-b" onClick={() => stepActive(-1)} data-tip="往上半屏 ↑（学生画面上用滚轮也行）"><ChevronUp size={18} /></button>
           <button className="tdock-page num" onClick={seekLastInk} data-tip="第几屏 / 共几屏 · 点一下跳到最后写的地方">{screen[0]}<i>/{screen[1]}</i></button>
-          <button className="tp-b" onClick={() => st().setShared({ pgm: stepView(mat, pgm, 1), selectedInk: null })} data-tip="往下半屏 ↓（写到底自动加长）"><ChevronDown size={18} /></button>
+          <button className="tp-b" onClick={() => stepActive(1)} data-tip="往下半屏 ↓（写到底自动加长）"><ChevronDown size={18} /></button>
         </div>
       ) : (
         <div className="tdock-row tdock-pager">
-          <button className="tp-b" onClick={() => st().setShared({ pgm: stepView(mat, pgm, -1) })} data-tip="上一页 ←"><ChevronLeft size={18} /></button>
-          <button ref={counter} className={'tdock-page num' + (grid ? ' on' : '')} onClick={() => setGrid(!grid)} data-tip="点开所有页面，点缩略图直接跳转">{pgm.page + 1}<i>/{mat.total}</i></button>
-          <button className="tp-b" onClick={() => st().setShared({ pgm: stepView(mat, pgm, 1) })} data-tip="下一页 →"><ChevronRight size={18} /></button>
+          <button className="tp-b" onClick={() => stepActive(-1)} data-tip="上一页 ←"><ChevronLeft size={18} /></button>
+          <button ref={counter} className={'tdock-page num' + (grid ? ' on' : '')} onClick={() => setGrid(!grid)} data-tip="点开所有页面，点缩略图直接跳转">{activeView.page + 1}<i>/{activeMat.total}</i></button>
+          <button className="tp-b" onClick={() => stepActive(1)} data-tip="下一页 →"><ChevronRight size={18} /></button>
         </div>
       )}
-      {!long && mat.kind === 'slides' && mat.pages.some((p) => p.clicks) && <div className="tdock-row"><StepToggle className="tdock-steps" size={15} /></div>}
-      {grid && <PageGrid anchor={counter.current} mat={mat} page={pgm.page} onClose={() => setGrid(false)}
-        onPick={(i) => { st().setShared({ pgm: { ...pgm, page: i, slide: 0, region: undefined, fit: pgm.fit === 'region' ? 'page' : pgm.fit } }); setGrid(false); }} />}
+      {!long && activeMat.kind === 'slides' && activeMat.pages.some((p) => p.clicks) && <div className="tdock-row"><StepToggle className="tdock-steps" size={15} /></div>}
+      {grid && <PageGrid anchor={counter.current} mat={activeMat} page={activeView.page} onClose={() => setGrid(false)}
+        onPick={(i) => {
+          if (rightActive && splitView) {
+            const nextRv = { ...activeView, page: i, slide: 0, region: undefined, fit: activeView.fit === 'region' ? 'page' as const : activeView.fit };
+            const nextDesk = splitView.kind === 'same' ? undefined : desk.map((w) => (w.id === splitView.rightId ? { ...w, view: nextRv } : w));
+            st().setShared({ ...(nextDesk ? { desk: nextDesk } : {}), splitView: { ...splitView, rightView: nextRv } });
+          } else {
+            st().setShared({ pgm: { ...pgm, page: i, slide: 0, region: undefined, fit: pgm.fit === 'region' ? 'page' : pgm.fit } });
+          }
+          setGrid(false);
+        }} />}
       {guard && isAnswer(mat, pgm.page) && <AnswerRow mat={mat} page={pgm.page} />}
       {(spotlight || curtain !== null) && (
         <div className="tdock-row tdock-overlay">
@@ -351,7 +383,7 @@ function InkRows({ zoom, applied, onZoom }: { zoom: number; applied: number; onZ
         >
           {studentTools === 'open' ? <LockOpen size={17} /> : <Lock size={17} />}
         </button>
-        <button className={'tp-b' + (snip ? ' on' : '')} disabled={snip} onClick={() => { setSnip(true); void snipToBoard().catch((e) => { host.call('notice', String((e as Error).message)).catch(() => {}); }).finally(() => setSnip(false)); }} data-tip="截屏：框选屏幕上任意区域，贴到黑板（微信 / QQ 截图后直接在学生画面按 Ctrl+V 也行）"><Scissors size={17} /></button>
+        <button className={'tp-b' + (snip ? ' on' : '')} disabled={snip} onClick={() => { setSnip(true); void snipToBoard().catch((e) => { host.call('notice', String((e as Error).message)).catch(() => {}); }).finally(() => setSnip(false)); }} data-tip="截屏：框选屏幕上任意区域，直接贴到当前课件页或黑板（微信 / QQ 截图后按 Ctrl+V 也行）"><Scissors size={17} /></button>
       </div>
       <div className="tdock-row">
         <button className="tp-b" onClick={() => st().toBoard(true)} data-tip={long ? '新开一块长黑板' : '长黑板：回到上次那块（板书都还在），没有就新开一块'}><ScrollText size={17} /></button>
@@ -372,6 +404,83 @@ function InkRows({ zoom, applied, onZoom }: { zoom: number; applied: number; onZ
       </div>
       {zoomMenu && <ZoomMenu anchor={zoomBtn.current} zoom={zoom} applied={applied} onPick={(z) => { onZoom(z); setZoomMenu(false); }} onClose={() => setZoomMenu(false)} />}
     </>
+  );
+}
+
+/**
+ * 常驻的「课件 ↔ 黑板」互切（画笔模式下也一直在，不用先切回鼠标去找左边的切换栏）：
+ * 当前在课件 → 切到黑板（最近写的那块）；当前在黑板 → 切回最近看的课件。右边的小按钮弹出所有已开课件快切。
+ */
+function BoardSwapRow() {
+  const desk = useStore((s) => s.desk);
+  const mat = useStore((s) => s.pgmMat);
+  const splitView = useStore((s) => s.splitView);
+  const listBtn = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const inBoardSplit = splitView?.kind === 'board';
+  const activeRightMat = inBoardSplit ? desk.find((w) => w.id === splitView.rightId)?.mat : undefined;
+  const activeMat = inBoardSplit && splitView.activeSide === 'right' && activeRightMat ? activeRightMat : mat;
+  const onBoard = activeMat.kind === 'board';
+  const doc = onBoard ? (inBoardSplit ? desk.find((w) => w.id === mat.id) : latestDoc(desk ?? [], mat.id)) : null;
+  // 角标：打开着的课件数（不含黑板）
+  const docs = (desk ?? []).filter((w) => w.mat.kind !== 'board').length;
+  const tip = inBoardSplit
+    ? (onBoard ? '焦点切回左侧课件 · Alt+B' : '焦点切到右侧黑板 · Alt+B')
+    : onBoard
+      ? doc ? `切回课件「${doc.mat.title}」（回到上次那页）· Alt+B` : '还没有打开课件：先在老师端打开一份课件'
+      : '切到黑板（回到最近写的那块）· Alt+B';
+  return (
+    <div className="tdock-row tdock-swap">
+      <button className={'tdock-swap-b' + (onBoard ? ' to-doc' : ' to-board')} data-qa="dock-swap" disabled={!inBoardSplit && onBoard && !doc} onClick={() => swapBoardDoc()} data-tip={tip}>
+        {onBoard ? <FileText size={14} /> : <Presentation size={14} />}
+        <span>{onBoard ? '回课件' : '切黑板'}</span>
+      </button>
+      <button ref={listBtn} className={'tp-b tdock-swap-list' + (open ? ' on' : '')} data-qa="dock-docs" onClick={() => setOpen(!open)} data-tip="已开的课件和黑板 · 点一下直接切过去（各自记住页码）">
+        <Layers size={15} />{docs > 0 && <small className="num">{docs}</small>}
+      </button>
+      {open && <DocsMenu anchor={listBtn.current} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+/** 已开课件快切菜单：放在 body 上（避开浮层 zoom），类名 .tdock-docs 在 useWindowShape 里算弹层，整窗可点不穿透 */
+function DocsMenu({ anchor, onClose }: { anchor: HTMLElement | null; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const desk = useStore((s) => s.desk);
+  const pgm = useStore((s) => s.pgm);
+  const pgmMat = useStore((s) => s.pgmMat);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const W = 248;
+  const list = deskOrder((desk ?? []).map((w) => (w.id === pgmMat.id ? { ...w, mat: pgmMat, view: pgm } : w)));
+  if (!list.some((w) => w.id === pgmMat.id)) list.push({ id: pgmMat.id, mat: pgmMat, view: pgm, rect: [0, 0, 1, 1], mode: 'max', z: 0, at: Date.now() });
+  useLayoutEffect(() => {
+    const railEl = anchor?.closest('.tdock') as HTMLElement | null;
+    if (!anchor || !railEl) return;
+    const r = railEl.getBoundingClientRect(), a = anchor.getBoundingClientRect(), h = box.current?.offsetHeight ?? 220;
+    const left = r.right + 10 + W <= innerWidth ? r.right + 10 : Math.max(8, r.left - 10 - W);
+    setPos({ left, top: Math.max(8, Math.min(a.top - 20, innerHeight - h - 8)) });
+  }, [anchor, list.length]);
+  useEffect(() => {
+    const away = (e: PointerEvent) => { const t = e.target as Node; if (!box.current?.contains(t) && !anchor?.contains(t)) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    addEventListener('pointerdown', away, true); addEventListener('keydown', key);
+    return () => { removeEventListener('pointerdown', away, true); removeEventListener('keydown', key); };
+  }, [anchor, onClose]);
+  return createPortal(
+    <div ref={box} data-ink-pop className="tdock-pages tdock-save tdock-docs" style={{ width: W, left: pos?.left ?? -9999, top: pos?.top ?? 8 }}>
+      <header><b>已开的课件</b><span className="num">{list.length}</span></header>
+      {list.map((w) => {
+        const cur = w.id === pgmMat.id;
+        return (
+          <button key={w.id} className={cur ? 'on' : ''} onClick={() => { if (!cur) useStore.getState().focusWin(w.id); onClose(); }}>
+            <b>{w.mat.kind === 'board' ? '▦ ' : ''}{w.mat.title}</b>
+            <span><i className="num">{pageLabel(w.mat, w.view)}</i>{cur ? ' · 正在显示' : w.mode === 'min' ? ' · 已收起' : ''}</span>
+          </button>
+        );
+      })}
+      <footer>Alt+B 在当前课件和黑板之间来回切</footer>
+    </div>,
+    document.body,
   );
 }
 

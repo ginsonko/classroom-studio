@@ -265,3 +265,17 @@ html, body, #root { background: transparent !important; overflow: hidden; }
 .tdock-zooms b { font-size: 13px; font-weight: 700; }
 .tdock-zooms span { font-size: 10.5px; color: #8b93a3; }
 .tdock-zoomnote { margin: 0; padding: 0 2px; font-size: 11px; line-height: 1.5; color: #ffd28a; }
+
+/* ── 1.9.0 常驻「课件 ↔ 黑板」互切 + 已开课件快切 ───────────────── */
+.tdock-swap { grid-template-columns: minmax(0, 1fr) 30px; gap: 3px; align-items: center; }
+.tdock-swap-b { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 30px; padding: 0 4px; border-radius: 8px; font-size: 11.5px; font-weight: 650; white-space: nowrap; cursor: pointer; }
+.tdock-swap-b.to-board { color: #7ee8fa; background: rgba(61, 217, 235, .14); box-shadow: inset 0 0 0 1px rgba(61, 217, 235, .35); }
+.tdock-swap-b.to-doc { color: #ffd28a; background: rgba(255, 179, 64, .13); box-shadow: inset 0 0 0 1px rgba(255, 179, 64, .35); }
+.tdock-swap-b:hover:not(:disabled) { filter: brightness(1.18); }
+.tdock-swap-b:disabled { opacity: .4; cursor: default; }
+.tdock-swap .tdock-swap-list { position: relative; width: 30px; }
+.tdock-swap-list small { position: absolute; right: 1px; bottom: 0; font-size: 9px; color: var(--fg-2); }
+.tdock-docs { max-height: min(420px, calc(100vh - 16px)); overflow-y: auto; }
+.tdock-docs > button.on { background: rgba(61, 217, 235, .16); box-shadow: inset 0 0 0 1px rgba(61, 217, 235, .4); }
+.tdock-docs > button b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tdock-docs > button i { font-style: normal; }

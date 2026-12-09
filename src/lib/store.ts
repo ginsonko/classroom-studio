@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import { bus, WINDOW_ID } from './bus';
-import { boardMaterial, onStepsReady } from './library';
+import { boardMaterial, normalizePath, onDocPageReady, onStepsReady } from './library';
+import { isTempMaterialId, type StudentRecentEntry } from './recentLogic';
 import {STUDENTS,SLOTS} from './mock';
 import { host } from './host';
-import type { Author, Material, Stroke, Tool, View, Student, LessonSlot, ChapterState, AnswerMark, DeskWin } from './types';
+import type { Author, Material, Stroke, Tool, View, Student, LessonSlot, ChapterState, AnswerMark, DeskWin, SplitView } from './types';
 import { BASE, DEFAULT_LIMIT, cascade, deskIds, latestBoard, matOfKey, syncDesk, tileDesk, tileIds, topZ, trimDesk } from './desk';
 import { studentSubject, type SubjectId } from './subjects';
 import { indexGroups } from './studyLogic';
@@ -22,7 +23,9 @@ export type Page = 'console' | 'schedule' | 'students' | 'study' | 'agents' | 'a
 export interface Shared {
   pgm: View; pgmMat: Material; boardSkin: BoardSkin; pattern: Pattern; eyeCare: number;
   ink: Record<string, Stroke[]>; studentTools: 'open' | 'locked' | 'hidden';
-  inkOptions: { eraserMode:'stroke'|'segment'; eraserSize?:'s'|'m'|'l'; eraserV?:number; shapeSnap:boolean; /** 流畅优先：画布按 1 倍分辨率画、不画粉笔光晕 */ fluent?:boolean };
+  inkOptions: { eraserMode:'stroke'|'segment'; eraserSize?:'s'|'m'|'l'; eraserV?:number; shapeSnap:boolean; /** 流畅优先：画布按 1 倍分辨率画、不画粉笔光晕 */ fluent?:boolean;
+   /** 画圆方式（记住上次选的）：box 拖外接框 · center 先点圆心再拉半径 · tangent 先点切点、拖到圆心 */ circleMode?:'box'|'center'|'tangent';
+   /** 圆心定圆 / 切点找圆画出来的圆默认标出圆心 O */ circleCenterMark?:boolean };
   drawAuthor: 'teacher' | 'student'; selectedInk: {key:string; ids:string[]} | null;
   curtain: number | null; spotlight: {x:number;y:number;r:number} | null; takeAt: number;
   sim: SimSync | null; tool: Tool; color: string; size: number; objKind: string;
@@ -35,6 +38,8 @@ export interface Shared {
   slideSteps: boolean; // PPT 按单击动画分步出现（关掉就整页显示）
   /** 1.7.0 学生窗口角落的上课按钮和课堂计时（老师端发布，学生窗口和浮层只读；按钮点了发 class 消息回老师端） */
   classBar: ClassBar | null;
+  /** 1.9.0 学生界面简洁快速的左右分屏（课件+黑板 / 双课件并排 / 同课件双页对照） */
+  splitView: SplitView | null;
 }
 export interface ClassBar {
   /** 设置里「学生窗口显示上课按钮」 */
@@ -59,7 +64,7 @@ export interface ClassBar {
 interface Local {
   students:Student[]; slots:LessonSlot[]; learning:Record<string,ChapterState[][]>;
   skin: Skin; motion: boolean; page: Page; libraryOpen: boolean; rightOpen: boolean;
-  libraryW: number; rightW: number; pinned: string[]; recents: string[]; favorites: string[]; expanded: string[];
+  libraryW: number; rightW: number; pinned: string[]; recents: string[]; studentRecents: Record<string, StudentRecentEntry[]>; favorites: string[]; expanded: string[];
   pvw: {mat:Material;view:View;teacherOnly?:boolean} | null; reader: {mat:Material;view:View;split:Material|null};
   notes: Record<string,string>; studentId: string; rec: {on:boolean;start:number};
   aiOpen: boolean; skinsOpen: boolean; paletteOpen: boolean; roots: string[]; saveError: string | null;
@@ -69,7 +74,7 @@ interface Local {
   classOf: string;             // 学生画面上的板书、课件是给哪位学生的（最后一次改动时选中的学生）；'' = 不知道
 }
 /** 清空课堂前的样子，撤销时原样放回 */
-export interface DeskSnap { desk: DeskWin[]; pgmMat: Material; pgm: View; sim: SimSync | null; revealed: string[]; ink: Record<string, Stroke[]>; history: Histories; classOf: string }
+export interface DeskSnap { desk: DeskWin[]; pgmMat: Material; pgm: View; sim: SimSync | null; revealed: string[]; ink: Record<string, Stroke[]>; history: Histories; classOf: string; splitView?: SplitView | null }
 export interface InkChange { remove?: string[]; upsert?: Stroke[]; order?: string[] }
 interface HistoryEntry { before: Stroke[]; after: Stroke[]; beforeOrder?:string[]; afterOrder?:string[] }
 type Histories = Record<string, {undo: HistoryEntry[]; redo: HistoryEntry[]}>;
@@ -95,6 +100,16 @@ interface Actions {
   toBoard:(long:boolean)=>void;
   /** 当前项和最近用过的课件并排摆开 */
   tileWins:()=>void;
+  /** 开启或切换左右分屏模式（board=课件+黑板；dual=双课件并排；same=同课件双页对照） */
+  openSplit:(kind:SplitView['kind'],rightId?:string)=>void;
+  /** 退出左右分屏，保留两侧翻页进度 */
+  closeSplit:()=>void;
+  /** 左右分屏两侧互换位置 */
+  swapSplit:()=>void;
+  /** 左右分屏按侧独立翻页（或滚动长黑板） */
+  stepSplitSide:(side:'left'|'right',dir:1|-1)=>void;
+  /** 切换左右分屏当前激活侧 */
+  setSplitActive:(side:'left'|'right')=>void;
   /** 清空课堂：关掉所有课件和其它黑板，黑板擦干净，课件上的公开笔迹清掉（老师私有批注保留）。返回清空前的样子 */
   clearDesk:()=>DeskSnap;
   /** 撤销清空：放回清空前的课件和笔迹；清空后新写的笔迹、新开的课件也留着 */
@@ -103,13 +118,13 @@ interface Actions {
 export type State=Shared&Local&Actions;
 export const inkKey=(materialId:string,page:number)=>`${materialId}#${page}`;
 export const defaultView=(mat:Material,p:Partial<View>={}):View=>({materialId:mat.id,page:0,slide:0,fit:mat.kind==='board'?'page':mat.pages.some(x=>(x.slides?.length??0)>1)?'slides':mat.pages[0]?.h>mat.pages[0]?.w?'width':'page',zoom:1,...(isLong(mat)?{y:0}:{}),...p});
-export const SHARED_KEYS:(keyof Shared)[]=['pgm','pgmMat','boardSkin','pattern','eyeCare','ink','studentTools','inkOptions','drawAuthor','selectedInk','curtain','spotlight','takeAt','sim','tool','color','size','objKind','revealed','answerGuard','warm','subject','desk','deskLimit','slideSteps','classBar'];
-const LOCAL_KEYS:(keyof Local)[]=['students','slots','learning','skin','motion','libraryOpen','rightOpen','libraryW','rightW','pinned','recents','favorites','expanded','notes','studentId','roots','reader','pvw','answerMarks','answerAutoDetect','freeSubject','classOf'];
+export const SHARED_KEYS:(keyof Shared)[]=['pgm','pgmMat','boardSkin','pattern','eyeCare','ink','studentTools','inkOptions','drawAuthor','selectedInk','curtain','spotlight','takeAt','sim','tool','color','size','objKind','revealed','answerGuard','warm','subject','desk','deskLimit','slideSteps','classBar','splitView'];
+const LOCAL_KEYS:(keyof Local)[]=['students','slots','learning','skin','motion','libraryOpen','rightOpen','libraryW','rightW','pinned','recents','studentRecents','favorites','expanded','notes','studentId','roots','reader','pvw','answerMarks','answerAutoDetect','freeSubject','classOf'];
 const board=boardMaterial();
 // contextBridge 传进来的对象不可扩展：撤销记录等要原地修改的数据必须先深拷贝，否则第一次在新页面书写就抛错
 const stored = (()=>{if(host.electron)return host.initial?JSON.parse(JSON.stringify(host.initial)):{};if(ROLE!=='teacher')return {};try{return JSON.parse(localStorage.getItem('cs.v2.teacher')||'{}');}catch{return {};}})();
 const history:Histories=ROLE==='teacher'?(stored.history as Histories??{}):{};
-const sharedInit:Shared={pgm:defaultView(board),pgmMat:board,boardSkin:'ivory',pattern:'grid',eyeCare:0,ink:{},studentTools:'open',inkOptions:{eraserMode:'segment',eraserSize:'m',eraserV:2,shapeSnap:true},drawAuthor:'teacher',selectedInk:null,curtain:null,spotlight:null,takeAt:0,sim:null,tool:'pen',color:'ink',size:3,objKind:'block',revealed:[],answerGuard:true,warm:[],subject:'physics',desk:[],deskLimit:DEFAULT_LIMIT,slideSteps:true,classBar:null,...stored.shared};
+const sharedInit:Shared={pgm:defaultView(board),pgmMat:board,boardSkin:'ivory',pattern:'grid',eyeCare:0,ink:{},studentTools:'open',inkOptions:{eraserMode:'segment',eraserSize:'m',eraserV:2,shapeSnap:true},drawAuthor:'teacher',selectedInk:null,curtain:null,spotlight:null,takeAt:0,sim:null,tool:'pen',color:'ink',size:3,objKind:'block',revealed:[],answerGuard:true,warm:[],subject:'physics',desk:[],deskLimit:DEFAULT_LIMIT,slideSteps:true,classBar:null,splitView:null,...stored.shared};
 // 上次存下的上课状态不作数：教师窗口起来后按录像的真实状态重新发布
 sharedInit.classBar=null;
 if(!Array.isArray(sharedInit.desk))sharedInit.desk=[];
@@ -118,20 +133,21 @@ if(!Number.isFinite(sharedInit.deskLimit))sharedInit.deskLimit=DEFAULT_LIMIT;
 if(sharedInit.sim)sharedInit.sim={...sharedInit.sim,playing:false};
 // 0.8.1 起橡皮默认局部擦除（像真橡皮）；旧存档里的整笔擦除是当时的默认值，不是老师选的
 if(!sharedInit.inkOptions.eraserV)sharedInit.inkOptions={...sharedInit.inkOptions,eraserMode:'segment',eraserSize:'m',eraserV:2};
-const localInit:Local={students:host.electron?[]:STUDENTS,slots:host.electron?[]:SLOTS,learning:{},skin:'graphite',motion:true,page:'console',libraryOpen:true,rightOpen:true,libraryW:300,rightW:340,pinned:[],recents:[],favorites:[],expanded:[],pvw:null,reader:{mat:board,view:defaultView(board),split:null},notes:{},studentId:host.electron?'free':'junyu',rec:{on:false,start:0},aiOpen:false,skinsOpen:false,paletteOpen:false,roots:[],saveError:null,answerMarks:{},answerAutoDetect:true,freeSubject:'physics',classOf:'',...(ROLE==='teacher'?stored.local:{})};
+const localInit:Local={students:host.electron?[]:STUDENTS,slots:host.electron?[]:SLOTS,learning:{},skin:'graphite',motion:true,page:'console',libraryOpen:true,rightOpen:true,libraryW:300,rightW:340,pinned:[],recents:[],studentRecents:{},favorites:[],expanded:[],pvw:null,reader:{mat:board,view:defaultView(board),split:null},notes:{},studentId:host.electron?'free':'junyu',rec:{on:false,start:0},aiOpen:false,skinsOpen:false,paletteOpen:false,roots:[],saveError:null,answerMarks:{},answerAutoDetect:true,freeSubject:'physics',classOf:'',...(ROLE==='teacher'?stored.local:{})};
+if(!localInit.studentRecents||typeof localInit.studentRecents!=='object'||Array.isArray(localInit.studentRecents))localInit.studentRecents={};
 // 0.7 之前的存档 shared 里没有 subject：按当前学生推一次
 const inferredSubject=!(stored.shared&&'subject'in stored.shared);
 if(inferredSubject){const stu=localInit.students.find((x)=>x.id===localInit.studentId);sharedInit.subject=stu?studentSubject(stu):localInit.freeSubject;}
 
 /** Single public projection for every initial snapshot and publication. */
 export function publicState(s:Shared):Shared {
- // 学生画面里打开着的每一项都要带上笔迹（切回来、浮动窗口里都要看得到），老师的私有笔迹除外
- const ids=deskIds(s.pgmMat.id,s.desk);
+ // 学生画面里打开着的每一项（含分屏右项）都要带上笔迹（切回来、浮动窗口里都要看得到），老师的私有笔迹除外
+ const ids=deskIds(s.pgmMat.id,s.desk,s.splitView?.rightId);
  const ink=Object.fromEntries(Object.entries(s.ink).filter(([key])=>ids.has(matOfKey(key))).map(([key,strokes])=>[key,strokes.filter(x=>x.layer!=='private')]));
  return {...Object.fromEntries(SHARED_KEYS.map(k=>[k,s[k]])),ink} as Shared;
 }
 function publicChanges(key:string,c:InkChange,previous:Stroke[],st:Shared):InkChange|null {
- if(!deskIds(st.pgmMat.id,st.desk).has(matOfKey(key)))return null;
+ if(!deskIds(st.pgmMat.id,st.desk,st.splitView?.rightId).has(matOfKey(key)))return null;
  const publicIds=new Set(previous.filter(x=>x.layer!=='private').map(x=>x.id));
  return {remove:(c.remove??[]).filter(id=>publicIds.has(id)),upsert:(c.upsert??[]).filter(x=>x.layer!=='private'),order:c.order?.filter(id=>(st.ink[key]??[]).some(x=>x.id===id&&x.layer!=='private'))};
 }
@@ -146,7 +162,7 @@ export const useStore=create<State>()((set,get)=>{
  // 打开的课件集合变了（换项、开新窗口）就必须同步公开笔迹；仅在真正发出 clean.ink 时更新 sentInkIds，
  // 防止 useStore.subscribe 回调里嵌套调用 setShared（如发布 classBar）提前改写标记、吞掉外层上屏的笔迹同步
  let sentInkIds='';
- const push=(p:Partial<Shared>)=>{const clean=Object.fromEntries(Object.entries(p).filter(([k])=>SHARED_KEYS.includes(k as keyof Shared)));const ids=[...deskIds(get().pgmMat.id,get().desk)].sort().join('|');if('ink'in clean||ids!==sentInkIds){clean.ink=publicState(get()).ink;sentInkIds=ids;}bus.post({t:'shared',patch:clean});};
+ const push=(p:Partial<Shared>)=>{const clean=Object.fromEntries(Object.entries(p).filter(([k])=>SHARED_KEYS.includes(k as keyof Shared)));const ids=[...deskIds(get().pgmMat.id,get().desk,get().splitView?.rightId)].sort().join('|');if('ink'in clean||ids!==sentInkIds){clean.ink=publicState(get()).ink;sentInkIds=ids;}bus.post({t:'shared',patch:clean});};
  const edit=(key:string,c:InkChange,actor:Author='teacher',broadcast=true,track=true)=>{
   let prev=get().ink[key]??[];
   if(ROLE==='student'&&get().drawAuthor==='student'){
@@ -189,20 +205,40 @@ export const useStore=create<State>()((set,get)=>{
  showNow:(mat,view)=>{get().touch(mat.id);const st=get();const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);const i=desk.findIndex(w=>w.id===mat.id);let m=mat,v:View;
   if(i>=0){const w=desk[i];if(mat.kind==='board')m=w.mat;v=view?defaultView(m,view):w.view;desk[i]={...w,mat:m,view:v,mode:w.mode==='min'?(w.prev??'max'):w.mode,z:topZ(desk)+1,at:Date.now()};}
   else{v=defaultView(m,view);desk.push({id:m.id,mat:m,view:v,rect:cascade(desk),mode:'max',z:topZ(desk)+1,at:Date.now()});}
-  get().setShared({desk:trimDesk(desk,m.id,st.deskLimit),pgmMat:m,pgm:v,takeAt:Date.now(),curtain:null,spotlight:null,selectedInk:null,sim:simFor(m,st.sim,i>=0?desk[i].sim:undefined)});},
+  // 分屏模式下的兼容流转：若在「课件+黑板」模式下上屏新课件，左侧换新课件、右侧黑板保留；若在「双课件」模式且激活在右侧则换右侧课件；其余情况退出同页分屏回到整屏
+  let nextSplit:SplitView|null=st.splitView;
+  if(nextSplit){
+   if(nextSplit.kind==='board'){
+    if(m.kind==='board')nextSplit=null;
+    else nextSplit={...nextSplit,activeSide:'left'};
+   }else if(nextSplit.kind==='dual'){
+    if(nextSplit.activeSide==='right'&&m.id!==st.pgmMat.id){
+     const trimmed=trimDesk(desk,m.id,st.deskLimit);
+     get().setShared({desk:trimmed,splitView:{...nextSplit,rightId:m.id,rightView:v,activeSide:'right'},takeAt:Date.now(),curtain:null,spotlight:null,selectedInk:null});
+     return;
+    }
+    if(m.id===nextSplit.rightId)nextSplit=null;
+   }else if(nextSplit.kind==='same'&&m.id!==st.pgmMat.id){
+    nextSplit=null;
+   }
+  }
+  get().setShared({desk:trimDesk(desk,m.id,st.deskLimit),pgmMat:m,pgm:v,splitView:nextSplit,takeAt:Date.now(),curtain:null,spotlight:null,selectedInk:null,sim:simFor(m,st.sim,i>=0?desk[i].sim:undefined)});},
  focusWin:id=>{const st=get();const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);const i=desk.findIndex(w=>w.id===id);if(i<0)return;const w=desk[i];
   desk[i]={...w,mode:w.mode==='min'?(w.prev??'max'):w.mode,z:topZ(desk)+1,at:Date.now()};
   if(id===st.pgmMat.id){get().setShared({desk});return;}
-  get().touch(id);get().setShared({desk,pgmMat:w.mat,pgm:w.view,curtain:null,spotlight:null,selectedInk:null,sim:simFor(w.mat,st.sim,w.sim)});},
+  // 若从列表切到了当前分屏右侧项或同页分屏切走课件，自动退出分屏避免左右画面撞同一个 ID
+  const nextSplit=st.splitView&&(st.splitView.kind==='same'||st.splitView.rightId===id)?null:st.splitView;
+  get().touch(id);get().setShared({desk,pgmMat:w.mat,pgm:w.view,...(nextSplit!==st.splitView?{splitView:nextSplit}:{}),curtain:null,spotlight:null,selectedInk:null,sim:simFor(w.mat,st.sim,w.sim)});},
  setWin:(id,p)=>{const st=get();const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);const i=desk.findIndex(w=>w.id===id);if(i<0||id===BASE)return;const w=desk[i];
   const mode=p.mode??w.mode;desk[i]={...w,...p,mode,prev:mode==='min'&&w.mode!=='min'?w.mode:w.prev,z:p.mode&&p.mode!=='min'?topZ(desk)+1:w.z};
   // 收起当前项：回到黑板（或最近用过的浮动窗口）
   if(mode==='min'&&id===st.pgmMat.id){get().setShared({desk});get().focusWin(desk.filter(x=>x.id!==id&&x.mode==='normal').sort((a,b)=>b.z-a.z)[0]?.id??BASE);return;}
   get().setShared({desk});},
  closeWin:id=>{if(id===BASE)return;const st=get();const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);
+  const nextSplit=st.splitView&&(st.splitView.rightId===id||id===st.pgmMat.id)?null:st.splitView;
   if(id===st.pgmMat.id){const rest=desk.filter(x=>x.id!==id);const next=rest.filter(x=>x.mode!=='min'||x.id===BASE).sort((a,b)=>b.at-a.at)[0]??rest.find(x=>x.id===BASE)!;const j=rest.indexOf(next);rest[j]={...next,mode:next.mode==='min'?(next.prev??'max'):next.mode,z:topZ(rest)+1,at:Date.now()};
-   get().setShared({desk:rest,pgmMat:next.mat,pgm:next.view,curtain:null,spotlight:null,selectedInk:null,sim:simFor(next.mat,st.sim,next.sim)});return;}
-  get().setShared({desk:desk.filter(x=>x.id!==id)});},
+   get().setShared({desk:rest,pgmMat:next.mat,pgm:next.view,splitView:nextSplit,curtain:null,spotlight:null,selectedInk:null,sim:simFor(next.mat,st.sim,next.sim)});return;}
+  get().setShared({desk:desk.filter(x=>x.id!==id),...(nextSplit!==st.splitView?{splitView:nextSplit}:{})});},
  newBoard:()=>{const n=get().desk.filter(w=>w.mat.kind==='board'&&!isLong(w.mat)).length+1;const b:Material={...boardMaterial(),id:'board-'+Date.now().toString(36),title:'黑板 '+n};get().showNow(b);},
  newLongBoard:()=>{get().showNow(longMaterial(get().desk.filter(w=>isLong(w.mat)).length+1));},
  // 切黑板：回到最近用过的那块（板书还在）；已经在长黑板上再点「长黑板」才新开一块
@@ -211,7 +247,101 @@ export const useStore=create<State>()((set,get)=>{
   const w=latestBoard(desk,long);if(w){st.focusWin(w.id);return;}
   if(long)st.newLongBoard();else st.focusWin(BASE);},
  tileWins:()=>{const st=get();const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);const ids=tileIds(desk,st.pgmMat.id);if(ids.length<2)return;const next=tileDesk(desk,ids);const cur=next.find(w=>w.id===ids[0])!;cur.at=Date.now();cur.z=topZ(next)+1;
-  if(cur.id===st.pgmMat.id)get().setShared({desk:next});else get().setShared({desk:next,pgmMat:cur.mat,pgm:cur.view,curtain:null,spotlight:null,selectedInk:null,sim:simFor(cur.mat,st.sim,cur.sim)});},
+  if(cur.id===st.pgmMat.id)get().setShared({desk:next,splitView:null});else get().setShared({desk:next,pgmMat:cur.mat,pgm:cur.view,splitView:null,curtain:null,spotlight:null,selectedInk:null,sim:simFor(cur.mat,st.sim,cur.sim)});},
+ openSplit:(kind,rightId)=>{
+  const st=get();
+  const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);
+  // 先把旧分屏右侧的 view 存回 desk，不丢翻页位置
+  if(st.splitView&&st.splitView.kind!=='same'&&st.splitView.rightId&&st.splitView.rightView){
+   const ri=desk.findIndex(w=>w.id===st.splitView!.rightId);
+   if(ri>=0)desk[ri]={...desk[ri],view:st.splitView.rightView};
+  }
+  const ratio=st.splitView?.ratio??0.5;
+  if(kind==='same'){
+   const m=st.pgmMat,lv=st.pgm;
+   const nextPage=m.pages.length>1?(lv.page+1<m.pages.length?lv.page+1:Math.max(0,lv.page-1)):0;
+   const rv=defaultView(m,{page:nextPage,fit:lv.fit==='region'?defaultView(m).fit:lv.fit});
+   get().setShared({desk,pgmMat:m,pgm:lv,splitView:{kind:'same',ratio,rightId:m.id,rightView:rv,activeSide:'left'},curtain:null,spotlight:null,selectedInk:null});
+   return;
+  }
+  if(kind==='board'){
+   let leftMat=st.pgmMat,leftView=st.pgm,rightMat:Material,rightView:View;
+   if(st.pgmMat.kind!=='board'){
+    const bw=(rightId?desk.find(w=>w.id===rightId&&w.mat.kind==='board'):undefined)??latestBoard(desk,true)??latestBoard(desk,false)??desk.find(w=>w.id===BASE)!;
+    rightMat=bw.mat;rightView=bw.view;
+   }else{
+    const docWin=desk.filter(w=>w.mat.kind!=='board').sort((a,b)=>b.at-a.at)[0];
+    if(docWin){
+     leftMat=docWin.mat;leftView=docWin.view;
+     rightMat=st.pgmMat;rightView=st.pgm;
+    }else{
+     const otherB=desk.find(w=>w.mat.kind==='board'&&w.id!==st.pgmMat.id);
+     if(otherB){rightMat=otherB.mat;rightView=otherB.view;}
+     else{
+      const nb:Material={...boardMaterial(),id:'board-'+Date.now().toString(36),title:'黑板 2'};
+      const nv=defaultView(nb);
+      desk.push({id:nb.id,mat:nb,view:nv,rect:cascade(desk),mode:'max',z:topZ(desk)+1,at:Date.now()});
+      rightMat=nb;rightView=nv;
+     }
+    }
+   }
+   get().setShared({desk,pgmMat:leftMat,pgm:leftView,splitView:{kind:'board',ratio,rightId:rightMat.id,rightView,activeSide:'left'},curtain:null,spotlight:null,selectedInk:null});
+   return;
+  }
+  // kind === 'dual'：当前课件 + 最近另一课件并排
+  let leftMat=st.pgmMat,leftView=st.pgm;
+  if(leftMat.kind==='board'){
+   const docs=desk.filter(w=>w.mat.kind!=='board').sort((a,b)=>b.at-a.at);
+   if(docs.length>=2){leftMat=docs[0].mat;leftView=docs[0].view;}
+  }
+  const rw=(rightId?desk.find(w=>w.id===rightId&&w.id!==leftMat.id):undefined)
+   ??desk.filter(w=>w.id!==leftMat.id&&w.mat.kind!=='board').sort((a,b)=>b.at-a.at)[0]
+   ??desk.filter(w=>w.id!==leftMat.id).sort((a,b)=>b.at-a.at)[0];
+  if(!rw)return;
+  get().setShared({desk,pgmMat:leftMat,pgm:leftView,splitView:{kind:'dual',ratio,rightId:rw.id,rightView:rw.view,activeSide:'left'},curtain:null,spotlight:null,selectedInk:null});
+ },
+ closeSplit:()=>{
+  const st=get();if(!st.splitView)return;
+  const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);
+  if(st.splitView.kind!=='same'&&st.splitView.rightId&&st.splitView.rightView){
+   const i=desk.findIndex(w=>w.id===st.splitView!.rightId);
+   if(i>=0)desk[i]={...desk[i],view:st.splitView.rightView};
+  }
+  get().setShared({desk,splitView:null,selectedInk:null});
+ },
+ swapSplit:()=>{
+  const st=get(),sv=st.splitView;if(!sv)return;
+  const nextSide=sv.activeSide==='left'?'right':'left';
+  if(sv.kind==='same'){
+   const rv=sv.rightView??st.pgm;
+   get().setShared({pgm:rv,splitView:{...sv,rightView:st.pgm,activeSide:nextSide},selectedInk:null});
+   return;
+  }
+  const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);
+  const rw=desk.find(w=>w.id===sv.rightId);if(!rw)return;
+  const rv=sv.rightView??rw.view;
+  const li=desk.findIndex(w=>w.id===st.pgmMat.id),ri=desk.findIndex(w=>w.id===rw.id);
+  if(li>=0)desk[li]={...desk[li],mat:st.pgmMat,view:st.pgm};
+  if(ri>=0)desk[ri]={...desk[ri],mat:rw.mat,view:rv};
+  get().setShared({desk,pgmMat:rw.mat,pgm:rv,splitView:{...sv,rightId:st.pgmMat.id,rightView:st.pgm,activeSide:nextSide},selectedInk:null});
+ },
+ stepSplitSide:(side,dir)=>{
+  const st=get(),sv=st.splitView;
+  if(!sv||side==='left'){
+   get().setShared({pgm:stepView(st.pgmMat,st.pgm,dir),...(sv?{splitView:{...sv,activeSide:'left'}}:{}),selectedInk:null});
+   return;
+  }
+  const rMat=sv.kind==='same'?st.pgmMat:st.desk.find(w=>w.id===sv.rightId)?.mat;
+  if(!rMat)return;
+  const rv0=sv.rightView??defaultView(rMat);
+  const nextRv=stepView(rMat,rv0,dir);
+  const desk=sv.kind==='same'?undefined:st.desk.map(w=>w.id===sv.rightId?{...w,view:nextRv}:w);
+  get().setShared({...(desk?{desk}:{}),splitView:{...sv,rightView:nextRv,activeSide:'right'},selectedInk:null});
+ },
+ setSplitActive:side=>{
+  const sv=get().splitView;
+  if(sv&&sv.activeSide!==side)get().setShared({splitView:{...sv,activeSide:side}});
+ },
  clearDesk:()=>{const st=get();const desk=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);
   const ids=new Set(desk.map(w=>w.id)),boards=new Set(desk.filter(w=>w.mat.kind==='board').map(w=>w.id));
   const ink={...st.ink},before:Record<string,Stroke[]>={},hist:Histories={};
@@ -220,17 +350,28 @@ export const useStore=create<State>()((set,get)=>{
    // 撤销记录也一起拿走：留着的话 Ctrl+Z 会把上一位学生的笔迹画回来
    for(const h of Object.keys(history))if(h.startsWith(key+'|')){hist[h]=history[h];delete history[h];}}
   const b=boardMaterial(),v=defaultView(b);
-  get().setShared({desk:[{id:BASE,mat:b,view:v,rect:[0,0,1,1],mode:'max',z:0,at:Date.now()}],pgmMat:b,pgm:v,ink,sim:null,curtain:null,spotlight:null,selectedInk:null,revealed:[],takeAt:Date.now()});
-  return {desk,pgmMat:st.pgmMat,pgm:st.pgm,sim:st.sim,revealed:st.revealed,ink:before,history:hist,classOf:st.classOf};},
+  get().setShared({desk:[{id:BASE,mat:b,view:v,rect:[0,0,1,1],mode:'max',z:0,at:Date.now()}],pgmMat:b,pgm:v,splitView:null,ink,sim:null,curtain:null,spotlight:null,selectedInk:null,revealed:[],takeAt:Date.now()});
+  return {desk,pgmMat:st.pgmMat,pgm:st.pgm,sim:st.sim,revealed:st.revealed,ink:before,history:hist,classOf:st.classOf,splitView:st.splitView};},
  restoreDesk:snap=>{const st=get();const now=syncDesk(st.desk,st.pgmMat,st.pgm,st.sim,boardMaterial,defaultView);
   const old=new Set(snap.desk.map(w=>w.id)),desk=[...snap.desk,...now.filter(w=>!old.has(w.id))];
   const ink={...st.ink};for(const[key,strokes]of Object.entries(snap.ink)){const have=new Set(strokes.map(s=>s.id));ink[key]=[...strokes,...(st.ink[key]??[]).filter(s=>!have.has(s.id))];}
   for(const[h,v]of Object.entries(snap.history))if(!history[h])history[h]=v;
   const cur=snap.desk.find(w=>w.id===snap.pgmMat.id);
-  get().setShared({desk,pgmMat:snap.pgmMat,pgm:snap.pgm,ink,sim:cur?snap.sim:null,revealed:[...new Set([...snap.revealed,...st.revealed])],curtain:null,spotlight:null,selectedInk:null,takeAt:Date.now()});
+  get().setShared({desk,pgmMat:snap.pgmMat,pgm:snap.pgm,splitView:snap.splitView??null,ink,sim:cur?snap.sim:null,revealed:[...new Set([...snap.revealed,...st.revealed])],curtain:null,spotlight:null,selectedInk:null,takeAt:Date.now()});
   set({classOf:snap.classOf});},
  pgmTo:p=>get().setShared({pgm:{...get().pgm,...p},selectedInk:null}),
- touch:id=>{if(id==='board')return;set({recents:[id,...get().recents.filter(x=>x!==id)].slice(0,60)});},
+ touch:id=>{
+  if(isTempMaterialId(id))return;
+  const st=get();
+  const recents=[id,...st.recents.filter(x=>x!==id)].slice(0,60);
+  if(st.studentId&&st.studentId!=='free'){
+   const prev=st.studentRecents?.[st.studentId]??[];
+   const nextList=[{id,at:Date.now()},...prev.filter(x=>x.id!==id)].slice(0,60);
+   set({recents,studentRecents:{...(st.studentRecents??{}),[st.studentId]:nextList}});
+  }else{
+   set({recents});
+  }
+ },
  };
 });
 let saveTimer:number|undefined;let persistQueue=Promise.resolve();
@@ -289,8 +430,16 @@ if(ROLE==='teacher')useStore.subscribe((s,prev)=>{if(s.subject!==prev.subject&&s
 // 板书、课件有改动（写字、开关课件、切换）就算是当前学生的；只是换了学生没动过，内容还算上一位的
 const deskSig=(s:State)=>s.pgmMat.id+'|'+s.desk.map(w=>w.id).join(',');
 if(ROLE==='teacher')useStore.subscribe((s,prev)=>{if(s.classOf===s.studentId)return;if(s.ink!==prev.ink||deskSig(s)!==deskSig(prev))useStore.setState({classOf:s.studentId});});
-// 长黑板滚到离底不到一屏时加长；只由教师窗口改，学生窗口滚动也会经过这里
-if(ROLE==='teacher')useStore.subscribe((s,prev)=>{if((s.pgm===prev.pgm&&s.pgmMat===prev.pgmMat)||!isLong(s.pgmMat))return;const g=grownFor(s.pgmMat,s.pgm.y??0);if(g)queueMicrotask(()=>{const cur=useStore.getState();if(cur.pgmMat.id===g.id)cur.setShared({pgmMat:g});});});
+// 长黑板滚到离底不到一屏时加长；只由教师窗口改，学生窗口滚动也会经过这里（含左右分屏右侧长黑板）
+if(ROLE==='teacher')useStore.subscribe((s,prev)=>{
+ if(s.pgm!==prev.pgm||s.pgmMat!==prev.pgmMat){
+  if(isLong(s.pgmMat)){const g=grownFor(s.pgmMat,s.pgm.y??0);if(g)queueMicrotask(()=>{const cur=useStore.getState();if(cur.pgmMat.id===g.id)cur.setShared({pgmMat:g});});}
+ }
+ if(s.splitView!==prev.splitView&&s.splitView?.rightId&&s.splitView.rightView){
+  const rw=s.desk.find(w=>w.id===s.splitView!.rightId);
+  if(rw&&isLong(rw.mat)){const g=grownFor(rw.mat,s.splitView.rightView.y??0);if(g)queueMicrotask(()=>{const cur=useStore.getState();if(cur.splitView?.rightId===g.id)cur.setShared({desk:cur.desk.map(w=>w.id===g.id?{...w,mat:g}:w)});});}
+ }
+});
 window.addEventListener('pagehide',()=>{void flushStore();});
 bus.on(m=>{
  const st=useStore.getState();
@@ -318,6 +467,40 @@ if(ROLE==='teacher')onStepsReady((id,apply)=>{
  if(st.desk.some(w=>w.id===id))patch.desk=st.desk.map(w=>{if(w.id!==id)return w;const m=apply(w.mat);return {...w,mat:m,view:settleView(m,w.view)};});
  if(Object.keys(patch).length)st.setShared(patch);
  const p=st.pvw;if(p&&p.mat.id===id){const m=apply(p.mat);useStore.setState({pvw:{...p,mat:m,view:settleView(m,p.view)}});}
+});
+
+// PPT 边转边看后续页逐页推到：各窗口本地无闪烁替换骨架页，不碰 takeAt / pgm / ink（笔迹与正在书写的笔画 100% 保留）
+onDocPageReady((sourcePath,idx,apply,allDone)=>{
+ const st=useStore.getState();
+ const matches=(m:Material|null|undefined)=>!!m&&normalizePath(m.src?.path||m.path||'')===sourcePath;
+ const localPatch:Partial<State>={};
+ const sharedPatch:Partial<Shared>={};
+ if(matches(st.pgmMat)){
+  const m=apply(st.pgmMat);
+  if(m!==st.pgmMat){localPatch.pgmMat=m;sharedPatch.pgmMat=m;}
+ }
+ if(st.desk.some(w=>matches(w.mat))){
+  let changed=false;
+  const nextDesk=st.desk.map(w=>{if(!matches(w.mat))return w;const m=apply(w.mat);if(m!==w.mat)changed=true;return m!==w.mat?{...w,mat:m}:w;});
+  if(changed){localPatch.desk=nextDesk;sharedPatch.desk=nextDesk;}
+ }
+ if(ROLE==='teacher'){
+  if(matches(st.reader?.mat)){
+   const m=apply(st.reader.mat);
+   if(m!==st.reader.mat)localPatch.reader={...st.reader,mat:m};
+  }
+  if(st.reader?.split&&matches(st.reader.split)){
+   const m=apply(st.reader.split);
+   if(m!==st.reader.split)localPatch.reader={...(localPatch.reader??st.reader),split:m};
+  }
+  if(st.pvw&&matches(st.pvw.mat)){
+   const m=apply(st.pvw.mat);
+   if(m!==st.pvw.mat)localPatch.pvw={...st.pvw,mat:m};
+  }
+ }
+ if(Object.keys(localPatch).length)useStore.setState(localPatch);
+ // 当推到当前正在看的页或全部导出完成时，由教师端同步一次 shared 快照到主进程存档，其余帧各窗口已通过 cs:event 同步更新
+ if(ROLE==='teacher'&&Object.keys(sharedPatch).length&&(allDone||idx===st.pgm.page))st.setShared(sharedPatch);
 });
 
 // ── 翻页：幻灯片模式下逐块前进，跨页自动接续 ─────────────────

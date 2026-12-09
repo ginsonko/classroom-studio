@@ -1,13 +1,16 @@
 // 下课自动分析录像：回放生成后按课堂时间线截帧 → 看图模型逐张看 →（有课堂原话时）文字模型听一遍逐题判断 →
 // 自动写进题库、作答、学习地图、学生档案。拿不准的放进「待确认」，老师点一下再记。
 // 写进去的东西记成一条整理记录（带 recordId），在回放页或「AI 整理 → 整理记录」里整批撤销。
+import { analyzeBatches, analysisModels, analysisSignature, batchChapters, compressAnalysisImage } from './analysisBatch';
+import { refreshAnalysisNote } from './analysisRefresh';
+import { useRecording } from './recording';
 import { create } from 'zustand';
 import { ai } from './ai';
 import { host } from './host';
 import { useStore } from './store';
 import { addQuestion, nowIso, patchQuestion, recordAttempt, sid, useStudy } from './studyStore';
 import { findDuplicate, guessDifficulty, guessType, levelText, looseJSON, mastery, pointLabel, pointsOf, resultOfLevel, type Result, type SortRecord, type StudentNote, type UnsureItem } from './studyLogic';
-import { aiConfig } from './studyActions';
+import { aiConfig, buildLessonNote, lessonDocument } from './studyActions';
 import { online } from './studyAi';
 import { mapKey, packOf, studentSubject } from './subjects';
 import { isGroup, membersOf } from './groups';
@@ -23,7 +26,7 @@ import type { Chapter } from './timeline';
 import type { RecordAnalysis, RecordItem, RecordRow } from './recording';
 
 /** 正在分析的录像：id → 进度文字 */
-export const useRecordAnalysis = create<{ busy: Record<string, string> }>()(() => ({ busy: {} }));
+export const useRecordAnalysis = create<{ busy: Record<string, string>; focus?: { id: string; t?: number; n: number } }>()(() => ({ busy: {} }));
 const step = (id: string, text: string | null) => useRecordAnalysis.setState((s) => {
   const busy = { ...s.busy };
   if (text === null) delete busy[id]; else busy[id] = text;
@@ -49,22 +52,24 @@ const cropBox = async (url: string, box: [number, number, number, number]) => {
   try { return c.toDataURL('image/jpeg', 0.88); } finally { c.width = 0; c.height = 0; }
 };
 
-const patch = (id: string, analysis: RecordAnalysis) => host.call('recordPatch', { id, patch: { analysis } }).catch(() => {});
+const patch = (id: string, analysis: RecordAnalysis) => host.call('recordPatch', { id, patch: { analysis } });
 /** 估价（元）；没有账本或价格表时返回 null，不拦 */
-const estimate = (v: { input: number; output: number }, t: { input: number; output: number }) => host.call<{ cny: number } | null>('ai.estimate', { vision: v, text: t }).then((r) => (r && Number.isFinite(r.cny) ? r.cny : null), () => null);
+const estimate = (v: { input: number; output: number }, t: { input: number; output: number }, models: { visionModel?: string; textModel?: string } = {}) => host.call<{ cny: number } | null>('ai.estimate', { vision: v, text: t, ...models }).then((r) => (r && Number.isFinite(r.cny) ? r.cny : null), () => null);
 const evenly = <T,>(xs: T[], n: number) => (xs.length <= n ? xs : Array.from({ length: n }, (_, i) => xs[Math.round((i * (xs.length - 1)) / Math.max(1, n - 1))]));
 
-interface Settings { autoAnalyze?: boolean; transcribe?: boolean; voiceTrack?: boolean; analysisCap?: number }
+interface Settings { analysisVisionModel?: string; analysisTextModel?: string; afterSummary?: boolean; autoAnalyze?: boolean; transcribe?: boolean; voiceTrack?: boolean; analysisCap?: number }
 const settingsNow = () => host.call<Settings>('settings').catch(() => ({} as Settings));
 
 /**
  * 分析一段录像并写入。返回写进去的整理记录（什么都没写时为 null）。
  * 没配 AI、录像还在录 / 太短时报错，调用方决定提不提示。
  */
-export async function analyzeRecording(rid: string, o: { auto?: boolean } = {}): Promise<SortRecord | null> {
+export async function analyzeRecording(rid: string, o: { auto?: boolean; fresh?: boolean; visionModel?: string; textModel?: string } = {}): Promise<SortRecord | null> {
   if (useRecordAnalysis.getState().busy[rid] !== undefined) throw Error('这段录像正在分析');
+  const started = Date.now();
   const cfg = await aiConfig();
-  if (!online(cfg)) throw Error('还没配 AI：在「设置 → AI」里填好看图模型后再分析');
+  const settings = await settingsNow(), models = analysisModels(o, settings, cfg || {});
+  if (!online(cfg && { ...cfg, model: models.visionModel })) throw Error('还没配 AI：在「设置 → AI」里填好看图模型后再分析');
   const row = (await host.call<RecordRow[]>('recordings')).find((r) => r.id === rid);
   if (!row) throw Error('找不到这段录像');
   if (['starting', 'recording', 'stopping', 'converting'].includes(row.phase)) throw Error('回放还没生成好，等生成完再分析');
@@ -75,7 +80,8 @@ export async function analyzeRecording(rid: string, o: { auto?: boolean } = {}):
   const subject = studentSubject(who), valid = new Set(pointsOf(subject).map((p) => p.key));
   const members = isGroup(who) ? membersOf(who, st.students) : [who];
   const title = row.title || '课堂回放', chapters = row.chapters ?? [];
-  const settings = await settingsNow(), cap = typeof settings.analysisCap === 'number' && settings.analysisCap > 0 ? settings.analysisCap : DEFAULT_CAP;
+  const cap = typeof settings.analysisCap === 'number' && settings.analysisCap > 0 ? settings.analysisCap : DEFAULT_CAP;
+  let actualVision = models.visionModel, actualText = models.textModel;
   step(rid, '正在读课堂原话');
   try {
     const tr = row.transcript?.phase === 'done' ? await asrApi.transcript(rid).catch(() => null) : null;
@@ -86,7 +92,7 @@ export async function analyzeRecording(rid: string, o: { auto?: boolean } = {}):
     let looks = all.looks;
     // 单节预算：看图最多花掉上限的 3/4（有课堂原话时还要留钱给精析）；太贵就按优先级少看几张，最少 4 张
     const vcap = voice ? cap * 0.75 : cap;
-    const vcost = await estimate(visionTokens(looks.length, BATCH), { input: 0, output: 0 });
+    const vcost = await estimate(visionTokens(looks.length, BATCH), { input: 0, output: 0 }, models);
     if (vcost !== null && vcost > vcap) {
       const n = Math.floor((looks.length * vcap) / vcost);
       if (n < 4) throw Error(`按现在的看图模型价格，看一遍录像约 ¥${vcost.toFixed(2)}，超过单节课上限 ¥${cap}`);
@@ -101,21 +107,30 @@ export async function analyzeRecording(rid: string, o: { auto?: boolean } = {}):
       const f = got.find((x) => Math.abs(x.t - l.t) < 0.06); if (f) frames.push({ t: l.t, url: f.url, label: l.label });
     }
     if (!frames.length) throw Error('没能从录像里截到画面');
-    const replies: AnalysisReply[] = [];
-    for (let i = 0; i < frames.length; i += BATCH) {
-      const part = frames.slice(i, i + BATCH);
-      step(rid, `AI 正在看第 ${i + 1}–${i + part.length} / ${frames.length} 张画面`);
-      const r = await ai.chat([{ role: 'user', content: analysisPrompt({ subject, student: who.name, title, chapters, times: part.map((f) => f.t), labels: part.map((f) => f.label), part: { from: i, all: frames.length } }) }], {
-        images: part.map((f) => f.url), json: true, maxTokens: 6000, temperature: 0, feature: '录像分析', timeout: 5 * 60000, ...(cfg!.visionModel ? { model: cfg!.visionModel } : {}),
-      });
-      const v = looseJSON(r.content);
-      if (!v) throw Error('AI 的回复格式不对');
-      replies.push(parseAnalysis(v, part.length, i));
-    }
+    for (const frame of frames) frame.url = await compressAnalysisImage(frame.url);
+    const signature = await analysisSignature({ version: 1, baseUrl: cfg!.baseUrl, model: models.visionModel, subject, student: who.name, title, chapters, frames });
+    if (o.fresh) await host.call('recordAnalysisCache', { id: rid, action: 'clear' });
+    const cache = await host.call<{ batches: Record<string, AnalysisReply & { model?: string }> }>('recordAnalysisCache', { id: rid, signature, action: 'read' });
+    const batch = await analyzeBatches<AnalysisReply & { model?: string }>({
+      count: frames.length, batch: BATCH, cached: cache.batches,
+      run: async (i, count) => {
+        const part = frames.slice(i, i + count);
+        step(rid, `AI 正在看第 ${i + 1}–${i + count} / ${frames.length} 张画面（已完成部分自动续跑）`);
+        const r = await ai.chat([{ role: 'user', content: analysisPrompt({ subject, student: who.name, title, chapters: batchChapters(chapters, part.map(f => f.t)), times: part.map(f => f.t), labels: part.map(f => f.label), part: { from: i, all: frames.length } }) }], {
+          images: part.map(f => f.url), json: true, maxTokens: 6000, temperature: 0, feature: '录像分析', timeout: 10 * 60000, idleTimeout: 180000, model: models.visionModel,
+        });
+        const v = looseJSON(r.content) as { frames?: unknown } | null;
+        if (!v || !Array.isArray(v.frames)) throw Error('AI 的回复格式不对');
+        return { ...parseAnalysis(v, part.length, i), model: r.model || models.visionModel };
+      },
+      save: async (key, result) => { await host.call('recordAnalysisCache', { id: rid, signature, action: 'write', key, result }); },
+    });
+    const replies = batch.replies;
+    actualVision = [...new Set(replies.map(r => r.model || models.visionModel))].join(' / ');
     const res = mergeReplies(replies, valid);
     // 分了好几批看：再用文字模型把各批的小结合成一段（便宜；失败就用拼起来的）
-    if (replies.length > 1) { step(rid, '正在把各段画面合成整节课的小结'); const s = await wholeSummary(res, { subject, who: who.name, title }).catch(() => null); if (s) { res.summary = s.summary; if (s.weak.length) res.weak = s.weak.filter((k) => valid.has(k)); } }
-    const ctx: WriteCtx = { rid, subject, members: members.map((m) => ({ id: m.id, name: m.name })), group: isGroup(who) ? who.id : null, title, startedAt: row.startedAt ?? 0, endedAt: row.endedAt ?? 0 };
+    if (replies.length > 1) { step(rid, '正在把各段画面合成整节课的小结'); const s = await wholeSummary(res, { subject, who: who.name, title, model: models.textModel, onModel: m => { actualText = m; } }).catch(() => null); if (s) { res.summary = s.summary; if (s.weak.length) res.weak = s.weak.filter((k) => valid.has(k)); } }
+    const ctx: WriteCtx = { rid, subject, members: members.map((m) => ({ id: m.id, name: m.name })), group: isGroup(who) ? who.id : null, title, startedAt: row.startedAt ?? 0, endedAt: row.endedAt ?? 0, seenFrames: batch.succeeded };
     // 课后精析：有课堂原话才做；出错或超过上限只做画面分析，不整个失败
     let fine: FineCtx | null = null, fineSkip = '';
     const asr = useAsr.getState().state;
@@ -123,30 +138,39 @@ export async function analyzeRecording(rid: string, o: { auto?: boolean } = {}):
     else if (!voice) fineSkip = '课堂原话太少（不到 12 句）';
     else {
       step(rid, 'AI 正在听课堂原话、逐题判断');
-      try { const f = await runFine(tr, res, frames, ctx, { subject, who: who.name, chapters, duration, valid, cap: vcost === null ? null : cap - vcost }); if (typeof f === 'string') fineSkip = f; else fine = f; }
+      try { const f = await runFine(tr, res, frames, ctx, { subject, who: who.name, chapters, duration, valid, model: models.textModel, onModel: m => { actualText = m; }, cap: vcost === null ? null : cap - vcost }); if (typeof f === 'string') fineSkip = f; else fine = f; }
       catch (e) { fineSkip = 'AI 精析没做完：' + (e as Error).message.slice(0, 80); }
     }
     step(rid, '正在写进题库和学情');
     const out = write(res, frames, ctx, fine);
     const rec = out.rec;
     const a: RecordAnalysis = {
-      at: nowIso(), frames: frames.length, pages: frames.length, pagesAll: all.total, boards: frames.filter((f) => f.label.startsWith('板书原图')).length, questions: rec?.questions.length ?? 0, attempts: rec?.attempts.length ?? 0, map: rec?.map?.length ?? 0,
+      visionModel: actualVision, textModel: actualText, elapsedMs: Date.now() - started, skippedFrames: batch.skipped, fullText: fine ? fineNote(fine.reply) : visionNote(res), todo: fine?.reply.todo,
+      at: nowIso(), frames: batch.succeeded, pages: batch.succeeded, pagesAll: all.total, boards: frames.filter((f) => f.label.startsWith('板书原图')).length, questions: rec?.questions.length ?? 0, attempts: rec?.attempts.length ?? 0, map: rec?.map?.length ?? 0,
       summary: fine?.reply.summary || res.summary, weak: res.weak, ...(rec ? { sortId: rec.id } : {}),
       ...(fine ? { voice: fine.lines, pending: rec?.unsure.length ?? 0, taught: rec?.taught?.length ?? 0, segments: fine.reply.segments.map((s) => ({ t0: s.t0, t1: s.t1, kind: s.kind, title: s.title })), items: out.items } : {}),
       ...(fineSkip ? { fineSkip } : {}),
     };
     await patch(rid, a);
+    useRecording.setState(s => ({ rev: s.rev + 1 }));
+    // 反馈刷新是后续步骤，失败不能把已经落盘的课堂分析改成失败。
+    try { await refreshLessonFeedback(row, a, members, settings, models.textModel); }
+    catch (e) { toast('AI 分析已保存，反馈更新未完成：' + (e as Error).message, { ms: 15000 }); }
+    toast('AI 课堂精析已更新' + (batch.skipped.length ? `，${batch.skipped.length} 张画面未识别，已保留其余结果` : ''), {
+      ms: 20000, action: { label: '查看精析', run: () => openAnalysis(rid) },
+      actions: [{ label: '打开去发家长', run: () => { void import('../teacher/AfterClassDeliver').then(m => m.openDeliverDrawer({ recordId: rid })); } }],
+    });
     if (rec) {
       const pending = rec.unsure.length;
       const bits = [a.questions ? `${a.questions} 道题进收件箱` : '', a.attempts ? `记了 ${a.attempts} 条作答` : '', a.map ? `学习地图 ${a.map} 处` : '', rec.notes.length ? '课堂小结记进档案' : ''].filter(Boolean);
-      const head = (fine ? `AI 听完、看完了「${title}」` : `AI 看完了「${title}」的录像`) + `（看了 ${frames.length}${all.total > frames.length ? ` / ${all.total}` : ''} 页画面）`;
+      const head = (fine ? `AI 听完、看完了「${title}」` : `AI 看完了「${title}」的录像`) + `（看了 ${batch.succeeded}${all.total > batch.succeeded ? ` / ${all.total}` : ''} 页画面）`;
       toast(`${head}：${bits.join('、') || '没认出题目'}${pending ? `；${pending} 道拿不准，需要你看一眼` : ''}${!fine && res.weak.length ? `；${res.weak.length} 个知识点可能薄弱，写在档案里` : ''}`, {
         ms: 20000, action: pending ? { label: '去确认', run: () => useStore.getState().set({ page: 'replay' }) } : { label: '撤销', run: () => undoSort(rec.id) },
       });
     } else if (!o.auto) toast(`AI 看完了「${title}」的录像，没看到能记下来的题目或小结`);
     return rec;
   } catch (e) {
-    await patch(rid, { at: nowIso(), frames: 0, questions: 0, attempts: 0, map: 0, summary: '', weak: [], error: (e as Error).message.slice(0, 200) });
+    await patch(rid, { at: nowIso(), visionModel: actualVision, textModel: actualText, elapsedMs: Date.now() - started, frames: 0, questions: 0, attempts: 0, map: 0, summary: '', weak: [], error: (e as Error).message.slice(0, 200) });
     throw e;
   } finally { step(rid, null); }
 }
@@ -160,7 +184,7 @@ const manualIn = (c: WriteCtx) => {
 };
 
 /** 文字模型听一遍：返回结果，或者没做的原因 */
-async function runFine(tr: Transcript, res: AnalysisReply, frames: { t: number }[], c: WriteCtx, o: { subject: WriteCtx['subject']; who: string; chapters: Chapter[]; duration: number; valid: Set<string>; cap: number | null }): Promise<FineCtx | string> {
+async function runFine(tr: Transcript, res: AnalysisReply, frames: { t: number }[], c: WriteCtx, o: { subject: WriteCtx['subject']; who: string; chapters: Chapter[]; duration: number; valid: Set<string>; model: string; onModel: (m: string) => void; cap: number | null }): Promise<FineCtx | string> {
   const d = useStudy.getState().data, qs = new Map(d.questions.map((q) => [q.id, q]));
   const fd = frameDigest(res.frames, frames.map((f) => f.t));
   const manual = manualIn(c).sort((a, b) => a.at.localeCompare(b.at));
@@ -180,11 +204,12 @@ async function runFine(tr: Transcript, res: AnalysisReply, frames: { t: number }
     const t = transcriptText(tr.segments, budget);
     prompt = finePrompt({ ...base, transcript: t.text }); lines = t.lines;
     if (o.cap === null) break;
-    const cny = await estimate({ input: 0, output: 0 }, fineTokens(prompt.length));
+    const cny = await estimate({ input: 0, output: 0 }, fineTokens(prompt.length), { textModel: o.model });
     if (cny === null || cny <= o.cap) break;
     if (budget === 4000) return `超过单节课花费上限，只看了画面`;
   }
-  const r = await ai.chat([{ role: 'user', content: prompt }], { json: true, maxTokens: 8000, temperature: 0, feature: '课后精析', timeout: 5 * 60000 });
+  const r = await ai.chat([{ role: 'user', content: prompt }], { json: true, maxTokens: 8000, temperature: 0, feature: '课后精析', model: o.model, timeout: 10 * 60000, idleTimeout: 180000 });
+  o.onModel(r.model || o.model);
   const v = looseJSON(r.content);
   if (!v) throw Error('AI 的回复格式不对');
   const refs = new Set([...fd.refs.map((x) => x.ref), ...md.refs.map((x) => x.ref)]);
@@ -194,7 +219,7 @@ async function runFine(tr: Transcript, res: AnalysisReply, frames: { t: number }
   };
 }
 
-interface WriteCtx { rid: string; subject: ReturnType<typeof studentSubject>; members: { id: string; name: string }[]; group: string | null; title: string; startedAt: number; endedAt: number }
+interface WriteCtx { rid: string; subject: ReturnType<typeof studentSubject>; members: { id: string; name: string }[]; group: string | null; title: string; startedAt: number; endedAt: number; seenFrames: number }
 const clip = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
 
 function write(res: AnalysisReply, frames: { t: number; url: string }[], c: WriteCtx, fine: FineCtx | null): { rec: SortRecord | null; items: RecordItem[] } {
@@ -295,7 +320,7 @@ function write(res: AnalysisReply, frames: { t: number; url: string }[], c: Writ
     rec.map!.push(...plan.apply.map((x) => ({ mapKey: key, ci: x.ci, si: x.si, from: x.from, to: x.to })));
   }
   const text = fine ? fineNote(fine.reply) : visionNote(res);
-  const head = fine ? `课堂精析（AI 听了 ${fine.lines} 句课堂原话、看了 ${frames.length} 页画面）` : `课堂录像小结（AI 看了 ${frames.length} 页画面）`;
+  const head = fine ? `课堂精析（AI 听了 ${fine.lines} 句课堂原话、看了 ${c.seenFrames} 页画面）` : `课堂录像小结（AI 看了 ${c.seenFrames} 页画面）`;
   // 1.7.0 档案记在上课那天（隔天才分析也能被那天的课后总结找到）
   const lessonAt = c.endedAt ? new Date(c.endedAt).toISOString() : nowIso();
   const addNote = (n: Omit<StudentNote, 'id' | 'at'>) => { const x: StudentNote = { id: sid(), at: lessonAt, ...n }; useStudy.getState().update((dd) => ({ ...dd, notes: [...dd.notes, x] })); rec.notes.push(x.id); };
@@ -313,11 +338,40 @@ function write(res: AnalysisReply, frames: { t: number; url: string }[], c: Writ
 }
 
 /** 好几批画面的小结合成整节课一段：讲了哪些题、学生做到了什么（内部用，写进学生档案） */
-async function wholeSummary(res: AnalysisReply, o: { subject: WriteCtx['subject']; who: string; title: string }): Promise<{ summary: string; weak: string[] } | null> {
-  const r = await ai.chat([{ role: 'user', content: wholePrompt({ ...o, res }) }], { json: true, maxTokens: 1500, temperature: 0.2, feature: '录像分析', timeout: 120000 });
+async function wholeSummary(res: AnalysisReply, o: { subject: WriteCtx['subject']; who: string; title: string; model: string; onModel: (m: string) => void }): Promise<{ summary: string; weak: string[] } | null> {
+  const r = await ai.chat([{ role: 'user', content: wholePrompt({ ...o, res }) }], { json: true, maxTokens: 1500, temperature: 0.2, feature: '录像分析', model: o.model, timeout: 10 * 60000, idleTimeout: 180000 });
+  o.onModel(r.model || o.model);
   const v = looseJSON(r.content) as { summary?: unknown; weak?: unknown } | null;
   const summary = typeof v?.summary === 'string' ? v.summary.trim().slice(0, 1200) : '';
   return summary ? { summary, weak: Array.isArray(v!.weak) ? v!.weak.map(String).slice(0, 8) : [] } : null;
+}
+
+/** 完成提示和发家长抽屉共用的精析直达入口。 */
+export function openAnalysis(id: string, t?: number) {
+  useRecordAnalysis.setState({ focus: { id, t, n: Date.now() } });
+  useStore.getState().set({ page: 'replay' });
+}
+
+async function refreshLessonFeedback(row: RecordRow, a: RecordAnalysis, members: { id: string; name: string }[], settings: Settings, textModel: string) {
+  const { ensureAuto, useAuto, reopenLesson } = await import('./autopilot');
+  const { useAfter } = await import('./afterClass');
+  await ensureAuto();
+  const date = dateOf(row.startedAt!);
+  const errors: string[] = [];
+  for (const member of members) {
+    const notes = useStudy.getState().data.lessons.filter(n => n.studentId === member.id && n.date === date);
+    if (!notes.length && (settings.afterSummary || (useAuto.getState().settings.on && useAuto.getState().settings.lesson))) reopenLesson(member.id, date);
+    for (const note of notes) try {
+      await refreshAnalysisNote({ previous: note, analysisAt: a.at,
+        current: () => useStudy.getState().data.lessons.find(n => n.id === note.id),
+        build: async () => (await buildLessonNote({ ...note, name: member.name, analysisAt: a.at, textModel, notes: a.fullText })).note,
+        publish: async next => { const out = await lessonDocument(next, member.name, ['png']); if (out.errors.length || !out.out.length) throw Error(out.errors.join('；') || '长图没有生成'); },
+      });
+    } catch (e) { errors.push(member.name + '：' + (e as Error).message); }
+  }
+  useRecording.setState(s => ({ rev: s.rev + 1 }));
+  useAfter.setState(s => ({ rev: s.rev + 1 }));
+  if (errors.length) throw Error(errors.join('；'));
 }
 
 function visionNote(res: AnalysisReply): string {
@@ -354,9 +408,10 @@ export function startRecordAnalysis() {
   const auto = (id: string) => void (async () => {
     if (quietRecords.has(id)) return;
     const s = await settingsNow();
-    if (s.autoAnalyze === false || !online(await aiConfig())) return;
+    const cfg = await aiConfig();
+    if (s.autoAnalyze === false || !online(cfg && { ...cfg, model: analysisModels({}, s, cfg).visionModel })) return;
     const row = (await host.call<RecordRow[]>('recordings').catch(() => [] as RecordRow[])).find((r) => r.id === id);
-    if (!row || row.analysis || row.phase !== 'complete' || durationOf(row) < MIN_SECONDS || !useStore.getState().students.some((x) => x.id === row.studentId)) return;
+    if (!row || row.quiet || row.analysis || row.phase !== 'complete' || durationOf(row) < MIN_SECONDS || !useStore.getState().students.some((x) => x.id === row.studentId)) return;
     if (useRecordAnalysis.getState().busy[id] !== undefined) return;
     await analyzeRecording(id, { auto: true });
   })().catch((err) => toast('录像分析没做完：' + (err as Error).message, { ms: 12000, action: { label: '重试', run: () => void analyzeRecording(id).catch((x) => toast('录像分析没做完：' + (x as Error).message)) } }));

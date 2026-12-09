@@ -48,8 +48,9 @@ class AsrSetup {
     this.platform = o.platform || process.platform + '-' + process.arch;
     this.files = o.files || plan(this.platform);
     this.proxies = o.proxies;
-    this.state = { phase: 'idle', step: '', pct: 0, lines: [] };
+    this.state = { phase: 'idle', step: '', pct: 0, lines: [], doneBytes: 0, totalBytes: this.total, speedBps: 0, fileIndex: 0, fileCount: (this.files || []).length };
     this.abort = null; this.cancelled = false;
+    this._lastEmitAt = 0;
   }
 
   get total() { return (this.files || []).reduce((a, f) => a + f.size, 0); }
@@ -92,11 +93,12 @@ class AsrSetup {
   install() {
     if (this.state.phase === 'running' || this.bundledPaths()) return this.view();
     this.cancelled = false;
-    this.state = { phase: 'running', step: '准备下载', pct: 0, lines: [], started: Date.now() };
+    this._lastEmitAt = 0;
+    this.state = { phase: 'running', step: '准备下载语音组件…', pct: 0, lines: ['开始检查磁盘空间与下载清单'], started: Date.now(), doneBytes: 0, totalBytes: this.total, speedBps: 0, fileIndex: 0, fileCount: (this.files || []).length };
     this.emit(this.view());
     this.run().then(
-      () => this.set({ phase: 'done', step: '语音组件装好了', pct: 100, line: '语音组件装好了' }),
-      (e) => { this.log?.warn?.('语音组件安装失败', e.message); this.set({ phase: this.cancelled ? 'idle' : 'error', step: this.cancelled ? '已取消下载' : e.message, error: this.cancelled ? '' : e.message, line: this.cancelled ? '已取消下载' : '失败：' + e.message }); },
+      () => this.set({ phase: 'done', step: '语音组件装好了，正在自动转写课堂原话', pct: 100, doneBytes: this.total, totalBytes: this.total, speedBps: 0, line: '语音组件装好了' }),
+      (e) => { this.log?.warn?.('语音组件安装失败', e.message); this.set({ phase: this.cancelled ? 'idle' : 'error', step: this.cancelled ? '已取消下载' : e.message, error: this.cancelled ? '' : e.message, speedBps: 0, line: this.cancelled ? '已取消下载' : '失败：' + e.message }); },
     );
     return this.view();
   }
@@ -127,18 +129,26 @@ class AsrSetup {
     await fs.promises.mkdir(dl, { recursive: true });
     await fs.promises.mkdir(models, { recursive: true });
     const total = this.total;
+    const totalCount = this.files.length;
     let before = 0;
-    for (const f of this.files) {
+    for (let idx = 0; idx < totalCount; idx++) {
+      const f = this.files[idx];
       this.check();
       const p0 = 2 + 90 * before / total, p1 = 2 + 90 * (before + f.size) / total;
       const target = f.kind === 'model' ? path.join(models, f.file) : null;
       // 模型已经下过（上次装到一半失败）就不再下：大小对上再算一遍哈希
-      if (target && await sameFile(target, f)) { this.set({ line: `已有${f.label}，跳过下载`, pct: p1 }); before += f.size; continue; }
-      this.say(`下载${f.label}`, p0);
+      if (target && await sameFile(target, f)) {
+        before += f.size;
+        this.set({ step: `已有${f.label}，自动跳过`, line: `已有${f.label}，跳过下载`, pct: p1, doneBytes: before, totalBytes: total, fileIndex: idx + 1, fileCount: totalCount });
+        continue;
+      }
+      this.set({ fileIndex: idx + 1, fileCount: totalCount, doneBytes: before, totalBytes: total });
+      this.say(`下载${f.label}（${idx + 1}/${totalCount}）`, p0);
       const file = path.join(dl, f.file);
-      await this.get(f, file, p0, p1);
+      await this.get(f, file, p0, p1, before, total);
       if (f.kind === 'npm') {
         this.check();
+        this.say(`解压${f.label}…`, p1);
         const out = path.join(dl, 'x-' + f.name);
         await fs.promises.rm(out, { recursive: true, force: true });
         await fs.promises.mkdir(out, { recursive: true });
@@ -152,18 +162,42 @@ class AsrSetup {
         await fs.promises.rename(file, target);
       }
       before += f.size;
+      this.set({ doneBytes: before, totalBytes: total, pct: Math.max(this.state.pct, p1) });
     }
     this.check();
-    this.say('试着加载一次识别模型', 94);
+    this.say('正在校验并试加载语音识别模型…', 95);
     const paths = { addonDir: mods, modelDir: models, engine: ENGINE };
     if (this.verify) await this.verify(paths).catch((e) => { throw Error('语音组件下载好了，但是在这台电脑上运行不起来：' + e.message); });
     await fs.promises.writeFile(path.join(this.dir, 'ok.json'), JSON.stringify({ ...paths, version: VERSION, platform: this.platform, at: new Date().toISOString() }, null, 2));
     await fs.promises.rm(dl, { recursive: true, force: true }).catch(() => {});
   }
 
-  async get(f, file, p0, p1) {
+  async get(f, file, p0, p1, before = 0, total = this.total) {
     this.abort = new AbortController();
-    const once = (urls, proxies) => fastGet({ urls, size: f.size, sha256: f.sha256, file, fetch: this.fetch, signal: this.abort.signal, log: this.log, proxies, conns: 6, onBytes: (n) => this.set({ pct: Math.max(this.state.pct, p0 + (p1 - p0) * Math.min(1, n / f.size)) }) });
+    // 实时估算下载速度并按 180ms 节流向前端推送已下载字节数、百分比与速率
+    let speedStartAt = Date.now();
+    let speedStartBytes = 0;
+    let smoothSpeed = this.state.speedBps || 0;
+    const onBytes = (n) => {
+      const clamped = Math.min(f.size, Math.max(0, n));
+      const now = Date.now();
+      const dt = (now - speedStartAt) / 1000;
+      if (dt >= 0.45) {
+        const inst = Math.max(0, (clamped - speedStartBytes) / dt);
+        smoothSpeed = smoothSpeed > 0 ? smoothSpeed * 0.55 + inst * 0.45 : inst;
+        speedStartAt = now;
+        speedStartBytes = clamped;
+      }
+      const nextPct = Math.max(this.state.pct, p0 + (p1 - p0) * Math.min(1, clamped / Math.max(1, f.size)));
+      const nextDone = Math.max(this.state.doneBytes || 0, before + clamped);
+      // 仅更新状态并在到达节流间隔或下完本文件时发 IPC，避免高频刷屏拖慢界面
+      Object.assign(this.state, { pct: nextPct, doneBytes: nextDone, totalBytes: total, speedBps: Math.round(smoothSpeed) });
+      if (now - this._lastEmitAt >= 180 || clamped >= f.size) {
+        this._lastEmitAt = now;
+        this.emit(this.view());
+      }
+    };
+    const once = (urls, proxies) => fastGet({ urls, size: f.size, sha256: f.sha256, file, fetch: this.fetch, signal: this.abort.signal, log: this.log, proxies, conns: 6, onBytes });
     try {
       try { await once(f.urls, this.proxies); }
       catch (e) {

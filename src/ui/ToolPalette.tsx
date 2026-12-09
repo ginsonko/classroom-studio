@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Circle, Eraser, Highlighter, Lasso, Minus, MousePointer2, MoveUpRight, Pencil, Square, Type, BoxSelect, Shapes, SlidersHorizontal, Sigma, Triangle,
+  Circle, Eraser, Highlighter, Lasso, Minus, MousePointer2, MoveUpRight, Pencil, Plus, Square, Type, BoxSelect, Shapes, SlidersHorizontal, Sigma, Triangle,
 } from 'lucide-react';
 import { DARK_BOARDS, PEN_COLORS, ROLE, STUDENT_COLOR, inkKey, useStore } from '../lib/store';
 import { familyOf } from '../lib/subjects';
@@ -13,6 +13,15 @@ import { hasInk, useFormula } from '../ink/FormulaSheet';
 import { usePlugins } from '../plugins/pluginStore';
 import { rememberLast, shownTool, useToolbar, visibleGroups, type ToolbarPrefs } from './toolbarPrefs';
 import { ToolbarEditor } from './ToolbarEditor';
+import { isDrawTool, toggleToolForKey } from './toolKeys';
+import { normalizeHex } from '../lib/palette';
+import { CIRCLE_MODES } from '../ink/circle';
+import { CustomColorPicker } from './CustomColor';
+
+/** 工具栏「+」弹出的自定义取色；带 data-ink-pop：浮层窗口据此整窗可点、里面的输入框能拿到键盘 */
+function CustomColorFly({ color, onPick }: { color: string; onPick: (hex: string) => void }) {
+  return <div className="tp-fly tp-color-fly" data-ink-pop><div className="tsf-h"><b>自定义颜色</b></div><CustomColorPicker color={color} onPick={onPick} /></div>;
+}
 
 const NO_PREFS: ToolbarPrefs = { preset: 'full', hidden: [], last: {} };
 
@@ -24,17 +33,17 @@ export const TOOL_META: Record<string, { icon: Ico; name: string; key?: string }
   select: { icon: BoxSelect, name: '选择编辑 · 移动、缩放、旋转', key: 'S' },
   lasso: { icon: Lasso, name: '套索选择 · 多选、变换、复制', key: 'G' },
   obj: { icon: Shapes, name: '物理器材 · 力学、电磁场、电路', key: 'O' },
-  pen: { icon: Pencil, name: '钢笔 · 压感，停顿半秒自动规整图形', key: 'P' },
+  pen: { icon: Pencil, name: '钢笔 · 压感，停顿半秒自动规整图形；按 B 从任何工具一键回笔', key: 'P' },
   marker: { icon: IMarker, name: '马克笔 · 粗细均匀' },
   highlighter: { icon: Highlighter, name: '荧光笔 · 不遮盖文字', key: 'H' },
-  eraser: { icon: Eraser, name: '橡皮 · 再点一次选局部 / 整笔擦除和大小，笔尾也能擦', key: 'E' },
+  eraser: { icon: Eraser, name: '橡皮 · 再点一次选局部 / 整笔擦除和大小，笔尾也能擦；再按 E 或按 B 回到刚才的笔', key: 'E' },
   line: { icon: Minus, name: '直线 · Shift 锁 15°', key: 'L' },
   arrow: { icon: MoveUpRight, name: '箭头', key: 'A' },
   darrow: { icon: IDArrow, name: '双向箭头' },
   curve: { icon: ICurveArrow, name: '曲线箭头' },
   dashed: { icon: IDashed, name: '虚线 · 辅助线' },
   rect: { icon: Square, name: '矩形 · 物块' },
-  ellipse: { icon: Circle, name: '圆 / 椭圆' },
+  ellipse: { icon: Circle, name: '圆 / 椭圆 · 外接框、圆心定圆、切点找圆' },
   triangle: { icon: IIncline, name: '斜面 · 带地面阴影线' },
   force: { icon: IForce, name: '力 · 自动标 G、F_N、F', key: 'F' },
   axes: { icon: IAxes, name: '坐标系 · v–t / x–t' },
@@ -93,6 +102,8 @@ export function ToolPalette({ tool, color, size, onTool, onColor, onSize, vertic
   const remember = (g: string, t: Tool) => student ? setStudentLast({ ...studentLast, [g]: t }) : rememberLast(g, t);
   const openCustomize = () => { setCustomize(true); setFly(null); setObjectsOpen(false); setEditorOpen(false); };
   const selection = selected ? (ink[selected.key] ?? []).filter((s) => selected.ids.includes(s.id) && s.layer !== 'private') : [];
+  const customOn = !!normalizeHex(color) && !PEN_COLORS.some((c) => c.id === color);
+  const circleMode = inkOptions.circleMode ?? 'box';
   const changeOptions = (patch: Partial<typeof inkOptions>) => useStore.getState().setShared({ inkOptions: { ...useStore.getState().inkOptions, ...patch } });
   // 插件页、插件菜单点「去绘图库」：打开绘图库，具体停在哪个分组由绘图库自己处理
   const wantShapes = usePlugins((s) => !!s.shapes);
@@ -163,6 +174,12 @@ export function ToolPalette({ tool, color, size, onTool, onColor, onSize, vertic
                     </div>}
                     {g.id === 'write' && <div className="ink-options"><label><input type="checkbox" checked={inkOptions.shapeSnap} onChange={(e) => changeOptions({ shapeSnap: e.target.checked })} />停笔自动规整图形</label>
                       {ROLE !== 'student' && !student && <label title="电脑较旧、写字跟不上笔时打开：画布按普通清晰度画，深色黑板不画粉笔光晕"><input type="checkbox" checked={!!inkOptions.fluent} onChange={(e) => changeOptions({ fluent: e.target.checked })} />流畅优先（旧电脑写字跟不上时打开）</label>}</div>}
+                    {g.id === 'shapes' && g.tools.includes('ellipse') && <div className="ink-options circle-options" role="radiogroup" aria-label="画圆方式">
+                      <div className="co-h">画圆方式{tool === 'ellipse' ? '' : ' · 选一种就切到画圆'}</div>
+                      {CIRCLE_MODES.map((m) => <button key={m.id} role="radio" aria-checked={circleMode === m.id} className={'co-mode' + (circleMode === m.id ? ' on' : '')} data-circle-mode={m.id}
+                        onClick={() => { changeOptions({ circleMode: m.id }); onTool('ellipse'); remember(g.id, 'ellipse'); setFly(null); }}><b>{m.name}</b><small>{m.tip}</small></button>)}
+                      <label><input type="checkbox" checked={!!inkOptions.circleCenterMark} onChange={(e) => changeOptions({ circleCenterMark: e.target.checked })} />圆心定圆 / 切点找圆时标出圆心 O</label>
+                    </div>}
                     {!student && ROLE !== 'student' && g.id !== 'erase' && <button className="tp-fi tp-customize" onClick={openCustomize}><SlidersHorizontal size={14} /><span>定制工具栏…</span><small>右键工具栏也行</small></button>}
                   </div>
                 )}
@@ -176,17 +193,33 @@ export function ToolPalette({ tool, color, size, onTool, onColor, onSize, vertic
       {student ? (
         <span className="tp-swatch on" style={{ background: dark ? STUDENT_COLOR.dark : STUDENT_COLOR.light }} data-tip="学生笔迹固定为品红色，便于区分" />
       ) : (
-        PEN_COLORS.map((c) => (
-          <button
-            key={c.id}
-            className={'tp-swatch' + (color === c.id ? ' on' : '')}
-            style={{ background: dark ? c.dark : c.light }}
-            onClick={() => onColor?.(c.id)}
-            disabled={disabled}
-            data-tip={c.name + (c.id === 'ink' ? ' · 黑板上自动变粉笔白' : '')}
-            aria-label={c.name}
-          />
-        ))
+        // 10 个语义色紧凑排成两列（竖条）/ 两行（横条），末尾「+」自定义取色
+        <div className="tp-colors" role="radiogroup" aria-label="笔的颜色">
+          {PEN_COLORS.map((c) => (
+            <button
+              key={c.id}
+              role="radio"
+              aria-checked={color === c.id}
+              className={'tp-swatch' + (color === c.id ? ' on' : '')}
+              style={{ background: dark ? c.dark : c.light }}
+              onClick={() => onColor?.(c.id)}
+              disabled={disabled}
+              data-tip={c.name + (c.id === 'ink' ? ' · 黑板上自动变粉笔白' : ' · 深色黑板上自动提亮')}
+              aria-label={c.name}
+            />
+          ))}
+          <div className="tp-g tp-custom-g">
+            <button
+              className={'tp-swatch tp-custom' + (customOn ? ' on' : '')}
+              style={customOn ? { background: color } : undefined}
+              onClick={() => setFly(fly === 'color' ? null : 'color')}
+              disabled={disabled}
+              data-tip={customOn ? `自定义色 ${color} · 点开换别的颜色` : '自定义颜色 · 任选 #hex 颜色，记住最近 4 个'}
+              aria-label="自定义颜色"
+            ><Plus size={11} strokeWidth={2.6} /></button>
+            {fly === 'color' && <CustomColorFly color={color} onPick={(hex) => onColor?.(hex)} />}
+          </div>
+        </div>
       )}
       <span className="tp-sep" />
       <div className="tp-sizes">
@@ -236,17 +269,26 @@ export function AnchoredPopup({ anchor, children, vertical, onClose }: { anchor:
   return createPortal(<div ref={ref} className="obj-pop" data-ink-pop style={pos}>{children}</div>, document.body);
 }
 
-/** 键盘快捷键：P/H/E/L/A/F/T/Q/S/V */
-export function useToolKeys(onTool: (t: Tool) => void, enabled = true) {
+/**
+ * 键盘快捷键：P/H/E/L/A/F/T/Q/S/V，另加 B 一键回笔。
+ * E 是往返键：不是橡皮时切到橡皮，已经是橡皮再按就回到上一次用的绘图工具（lastDrawTool，默认钢笔）。
+ * current 读的是此刻真正在用的工具（浮层、学生窗口切工具都会同步进 store），所以不管在哪边切的都能切回来。
+ */
+const storeTool = () => useStore.getState().tool;
+export function useToolKeys(onTool: (t: Tool) => void, enabled = true, current: () => Tool = storeTool) {
+  const lastDraw = useRef<Tool>(isDrawTool(useStore.getState().tool) ? useStore.getState().tool : 'pen');
+  useEffect(() => useStore.subscribe((s) => { if (isDrawTool(s.tool)) lastDraw.current = s.tool; }), []);
   useEffect(() => {
     if (!enabled) return;
     const k = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (e.ctrlKey || e.metaKey || e.altKey || el.closest('input,textarea,[contenteditable]')) return;
+      const el = e.target as HTMLElement | null;
+      if (e.ctrlKey || e.metaKey || e.altKey || el?.closest?.('input,textarea,[contenteditable]')) return;
+      const toggled = toggleToolForKey(e.key, current(), lastDraw.current);
+      if (toggled) { onTool(toggled); return; }
       const hit = Object.entries(TOOL_META).find(([, m]) => m.key === e.key.toUpperCase());
       if (hit) onTool(hit[0] as Tool);
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [onTool, enabled]);
+  }, [onTool, enabled, current]);
 }

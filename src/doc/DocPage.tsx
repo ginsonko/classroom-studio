@@ -8,9 +8,28 @@ import '../styles/doc.css';
 export function DocPage({ mat, page, index, audible = false, interactive = true }: { mat: Material; page: PageInfo; index: number; audible?: boolean; interactive?: boolean }) {
   if (page.doc) return <PdfPage path={page.doc.pdf} index={page.doc.index} title={mat.title} />;
   if (page.src) return <ImagePage src={page.src} title={`${mat.title} 第 ${index + 1} 页`} />;
+  if (page.pending || mat.src?.status === 'converting') return <PendingSlidePage index={index} total={mat.total} />;
   if (mat.src?.render === 'html') return <HtmlPage path={mat.src.path} title={mat.title} interactive={interactive} audible={audible} />;
   if (mat.src?.render === 'video') return <MediaPage path={mat.src.path} title={mat.title} audio={mat.kind === 'audio'} audible={audible} />;
   return <Failure message={mat.src?.error || '这份课件没有准备好，请从资料库重新打开。'} />;
+}
+
+/** PPT 边转边看：尚未导出到这一页时的温和骨架占位，后台推到即秒出真图，不影响当前页先行书写批注 */
+function PendingSlidePage({ index, total }: { index: number; total: number }) {
+  return (
+    <div className="doc-loading doc-pending" data-qa="doc-page-pending" role="status">
+      <div className="doc-skel" aria-hidden>
+        <span className="doc-skel-h" />
+        <span className="doc-skel-l w1" />
+        <span className="doc-skel-l w2" />
+        <span className="doc-skel-l w3" />
+      </div>
+      <div className="doc-pending-txt">
+        <span className="spin" />
+        <span>正在准备第 {index + 1}{total ? ` / ${total}` : ''} 页，马上自动显示…</span>
+      </div>
+    </div>
+  );
 }
 
 function Failure({ message, retry }: { message: string; retry?: () => void }) {

@@ -54,6 +54,8 @@ export function indexGroups(list: { id: string; kind?: string; members?: string[
 export const belongs = (sid: string, target: string) => sid === target || !!GROUP.get(target)?.has(sid);
 export const isGroupId = (id: string) => GROUP.has(id);
 export interface LessonNote {
+  /** 老师修改过的反馈禁止自动覆盖；analysisAt 是生成依据的分析版本。 */
+  editedByTeacher?: boolean; analysisAt?: string;
   id: string; studentId: string; date: string; at: string; topic: string; minutes?: number;
   /** 上这节课时学生的学科；0.8 之前的记录没有这个字段，算在每个学科里 */
   subject?: SubjectId;

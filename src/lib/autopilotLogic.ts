@@ -1,5 +1,8 @@
 // AI 自动处理的纯逻辑：哪些课该写课后总结、哪些课该备课、备课提示词和备课文档。
 // 不碰窗口和主进程，Node 里可以直接测试。
+import { lessonEvidence } from './lessonEvidence';
+import type { RecordRow } from './recording';
+import type { StudentFile } from './studyLogic';
 import { dateKey, localDate, onDate } from '../doc/scheduleModel';
 import { reviewText, type ReviewItem } from './reviewLogic';
 import type { LessonSlot, Student } from './types';
@@ -35,7 +38,7 @@ export interface DueLesson { studentId: string; date: string; topic: string; min
  * 该写课后总结的课：今天排了课、下课超过 15 分钟；或者今天有作答记录、最后一次作答已过 40 分钟（没排课的临时课）。
  * 已经有当天总结、或已处理过（done 里有）的跳过。
  */
-export function dueLessons(now: Date, slots: LessonSlot[], students: Student[], data: StudyData, done: Set<string>): DueLesson[] {
+export function dueLessons(now: Date, slots: LessonSlot[], students: Student[], data: StudyData, done: Set<string>, records: RecordRow[] = [], files: StudentFile[] = data.files ?? []): DueLesson[] {
   const today = dateKey(now), hour = now.getHours() + now.getMinutes() / 60, out: DueLesson[] = [];
   const has = (sid: string, date = today) => data.lessons.some((l) => l.studentId === sid && l.date === date);
   const live = students.filter((s) => !s.archived);
@@ -52,6 +55,7 @@ export function dueLessons(now: Date, slots: LessonSlot[], students: Student[], 
     for (const m of who) {
       const key = `lesson:${m.id}:${date}`;
       if (done.has(key) || has(m.id, date) || out.some((x) => x.key === key)) continue;
+      if (!lessonEvidence(m.id, date, st.kind ? st.id : undefined, records, data, files)) continue;
       out.push({ studentId: m.id, date, topic, minutes: Math.round(s.len * 60), slotId: s.id, key, ...(st.kind ? { groupId: st.id } : {}) });
     }
   }

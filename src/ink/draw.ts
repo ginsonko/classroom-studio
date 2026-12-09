@@ -189,7 +189,7 @@ export function draw(d: DrawCtx, s: Stroke) {
       const x0 = Math.min(ax, bx), y0 = Math.min(ay, by), ww = Math.abs(bx - ax), hh = Math.abs(by - ay);
       ctx.beginPath();
       if (s.tool === 'rect') ctx.roundRect(x0, y0, ww, hh, Math.min(ww, hh) * 0.02);
-      else if (s.tool === 'ellipse') ctx.ellipse(x0 + ww / 2, y0 + hh / 2, ww / 2, hh / 2, 0, 0, Math.PI * 2);
+      else if (s.tool === 'ellipse') { drawCircle(ctx, s, x0, y0, ww, hh, w); break; }
       else if (s.shape === 'plain') {
         ctx.moveTo(x0, y0 + hh); ctx.lineTo(x0 + ww, y0 + hh); ctx.lineTo(x0 + ww / 2, y0); ctx.closePath();
       } else {
@@ -251,6 +251,29 @@ export function draw(d: DrawCtx, s: Stroke) {
   }
   if (s.plot) drawPlot(d, s);
   ctx.restore();
+}
+
+/**
+ * 圆 / 椭圆。arc：只画起止角之间那段（课本角度：0° 向右、逆时针为正，换成 canvas 角度要取负）；
+ * showCenter：标出圆心 O，有 arc 时再画两条到圆弧端点的半径虚线（粒子偏转轨迹的常见画法）。
+ */
+function drawCircle(ctx: CanvasRenderingContext2D, s: Stroke, x0: number, y0: number, ww: number, hh: number, w: number) {
+  const cx = x0 + ww / 2, cy = y0 + hh / 2, rx = ww / 2, ry = hh / 2;
+  const arc = s.arc && s.arc.every(Number.isFinite) && Math.abs(s.arc[1] - s.arc[0]) < 360 ? s.arc : null;
+  ctx.beginPath();
+  if (arc) ctx.ellipse(cx, cy, rx, ry, 0, -arc[0] * Math.PI / 180, -arc[1] * Math.PI / 180, arc[1] > arc[0]);
+  else ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  if (!s.showCenter) return;
+  const lw = w * 1.6;
+  if (arc) {
+    ctx.save(); ctx.lineWidth = lw * .7; ctx.globalAlpha *= .7; ctx.setLineDash([lw * 3, lw * 2.4]);
+    for (const deg of arc) { const a = deg * Math.PI / 180; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + rx * Math.cos(a), cy - ry * Math.sin(a)); ctx.stroke(); }
+    ctx.restore();
+  }
+  ctx.beginPath(); ctx.arc(cx, cy, Math.max(lw * 1.3, 2.4 * U), 0, Math.PI * 2); ctx.fill();
+  const fs = Math.max(14 * U, w * 6);
+  label(ctx, 'O', cx + fs * .3, cy + fs * .75, fs);
 }
 
 function drawImage(d: DrawCtx, s: Stroke) {
@@ -358,12 +381,18 @@ function niceStep(range: number) {
 const fmt = (v: number) => (Math.abs(v - Math.round(v)) < 1e-9 ? String(Math.round(v)) : v.toFixed(1));
 
 // ── 命中测试（橡皮）──────────────────────────────────────
+/**
+ * 文字的命中只比文字实际包围盒外扩一点点（约 3 个像素）。以前外扩 0.02 页宽，
+ * 文字旁边一大圈都算点到了旧文字：想在旁边新写一段，结果总是打开旧的那段。
+ * 橡皮调用时 r 就是橡皮半径，取两者大的，擦字的手感不变。
+ */
+export const TEXT_HIT_PAD = 0.003;
 export function hit(s: Stroke, x: number, y: number, r: number) {
   if (s.obj) return hitObject(s.obj, x, y, r);
   const p = s.pts;
   if (s.tool === 'rect' || s.tool === 'ellipse' || s.tool === 'triangle' || s.tool === 'axes' || s.tool === 'text' || s.tool === 'image' || s.plot) {
     const b = strokeBounds(s);
-    const pad = r + (s.tool === 'text' ? 0.02 : 0);
+    const pad = s.tool === 'text' ? Math.max(r, TEXT_HIT_PAD) : r;
     const inside = x > b.x0 - pad && x < b.x1 + pad && y > b.y0 - pad && y < b.y1 + pad;
     if (!inside) return false;
     if (s.tool === 'text' || s.tool === 'image' || s.plot) return true;

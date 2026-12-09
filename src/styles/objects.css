@@ -66,3 +66,40 @@
 .eo-size > button { flex: 0 0 38px; height: 32px; display: grid; place-items: center; padding: 0; }
 .eo-size > button i { display: block; border-radius: 50%; border: 1.5px solid var(--fg-2); }
 .eo-size > button.on i { border-color: var(--cue); background: color-mix(in srgb, var(--cue) 20%, transparent); }
+
+/* ── 1.9.0 笔色：10 个语义色紧凑双列 / 双行 + 「+」自定义取色 ───────── */
+.tp-colors { display: grid; grid-template-rows: repeat(2, 15px); grid-auto-flow: column; grid-auto-columns: 15px; gap: 4px 6px; align-items: center; justify-items: center; padding: 0 3px; }
+.tp-colors .tp-swatch { width: 15px; height: 15px; margin: 0; }
+.tp.v .tp-colors { grid-column: 1 / -1; grid-template-rows: none; grid-auto-flow: row; grid-template-columns: repeat(2, 18px); grid-auto-columns: auto; gap: 6px 14px; justify-content: center; padding: 3px 0; }
+.tp.v .tp-colors .tp-swatch { width: 18px; height: 18px; margin: 0; }
+.tp-custom-g { display: grid; place-items: center; }
+.tp-swatch.tp-custom { display: grid; place-items: center; color: var(--fg-1); background: conic-gradient(#e0352b, #e0a812, #178a4c, #0592c2, #7a3fd1, #e0436f, #e0352b); }
+.tp-swatch.tp-custom svg { filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, .9)); color: #fff; }
+.tp-color-fly { min-width: 236px; gap: 8px; padding: 10px 12px; }
+.tp.v .tp-color-fly { top: auto; bottom: -6px; }
+.cc-pick { display: grid; gap: 8px; }
+.cc-pick-row { display: flex; align-items: center; gap: 6px; }
+.cc-pick-row input[type=color] { flex: none; width: 34px; height: 28px; padding: 0; border: 1px solid var(--line-strong); border-radius: 6px; background: none; cursor: pointer; }
+.cc-pick-hex { width: 84px; height: 28px; padding: 3px 7px; color: var(--fg-0); background: var(--bg-0); border: 1px solid var(--line-strong); border-radius: 6px; font-size: 12px; outline: none; }
+.cc-pick-hex:focus { border-color: var(--cue); }
+.cc-pick-ok { flex: 1; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; white-space: nowrap; color: #04161a; background: var(--cue); }
+.cc-pick-ok:disabled { opacity: .4; }
+.cc-pick-recent { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--fg-3); }
+.cc-pick-recent button { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .2); }
+.cc-pick-recent button.on { box-shadow: 0 0 0 2px var(--bg-1), 0 0 0 4px var(--cue); }
+.cc-pick-note { margin: 0; font-size: 10.5px; color: var(--fg-3); }
+.obj-colors { display: grid; grid-template-columns: repeat(6, 21px); gap: 8px 10px; }
+.obj-colors .obj-custom { display: grid; place-items: center; color: #fff; background: conic-gradient(#e0352b, #e0a812, #178a4c, #0592c2, #7a3fd1, #e0436f, #e0352b); }
+.obj-custom-pick { padding: 4px 0 2px; }
+
+/* ── 1.9.0 画圆方式（形状弹出菜单里） ───────────────────────────── */
+.circle-options { display: grid; gap: 4px; min-width: 250px; }
+.circle-options .co-h { font-size: 11px; color: var(--fg-3); padding: 2px 0; }
+.circle-options .co-mode { display: grid; gap: 1px; padding: 6px 9px; border-radius: var(--r-sm); text-align: left; color: var(--fg-1); background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--line); }
+.circle-options .co-mode b { font-size: 12px; font-weight: 600; color: var(--fg-0); }
+.circle-options .co-mode small { font-size: 10.5px; color: var(--fg-3); white-space: normal; line-height: 1.4; }
+.circle-options .co-mode:hover { background: var(--bg-3); }
+.circle-options .co-mode.on { background: var(--cue-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cue) 55%, transparent); }
+.circle-options .co-mode.on b { color: var(--cue); }
+.obj-arc { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+.obj-arc .obj-field input { width: 64px; }

@@ -74,11 +74,13 @@ T('学情：班组汇总成员的作答；所有成员最近一次都对了才�
 T('课后总结：班组课下课后给每位成员各列一份，带上班组；已有的跳过', () => {
   const slots: LessonSlot[] = [{ id: 's1', studentId: 'g1', date: '2026-10-21', day: 2, start: 14, len: 1, topic: '一对二课程', repeat: false }];
   const now = new Date(2026, 9, 21, 15, 30);
-  const due = dueLessons(now, slots, all.map((s) => (s.id === 'g1' ? { ...s, lastTopic: '电路' } : s)), emptyStudy(), new Set());
+  const records = [{ studentId: 'g1', phase: 'complete', startedAt: new Date(2026, 9, 21, 14).getTime(), endedAt: new Date(2026, 9, 21, 15).getTime() }] as Parameters<typeof dueLessons>[5];
+  assert.deepEqual(dueLessons(now, slots, all, emptyStudy(), new Set()), []);
+  const due = dueLessons(now, slots, all.map((s) => (s.id === 'g1' ? { ...s, lastTopic: '电路' } : s)), emptyStudy(), new Set(), records);
   assert.deepEqual(due.map((x) => [x.studentId, x.groupId, x.topic, x.key]), [['a', 'g1', '电路', 'lesson:a:2026-10-21'], ['b', 'g1', '电路', 'lesson:b:2026-10-21']]);
   const done: LessonNote = { id: 'x', studentId: 'a', groupId: 'g1', date: '2026-10-21', at: now.toISOString(), topic: '', summary: '', strengths: [], problems: [], next: [], parent: '' } as LessonNote;
-  assert.deepEqual(dueLessons(now, slots, all, { ...emptyStudy(), lessons: [done] }, new Set()).map((x) => x.studentId), ['b']);
-  assert.deepEqual(dueLessons(now, slots, all, emptyStudy(), new Set(['lesson:b:2026-10-21'])).map((x) => x.studentId), ['a']);
+  assert.deepEqual(dueLessons(now, slots, all, { ...emptyStudy(), lessons: [done] }, new Set(), records).map((x) => x.studentId), ['b']);
+  assert.deepEqual(dueLessons(now, slots, all, emptyStudy(), new Set(['lesson:b:2026-10-21']), records).map((x) => x.studentId), ['a']);
 });
 
 const L = (student: string, more: Partial<ImportLesson> = {}): ImportLesson => ({ student, grade: '', subject: '', day: 2, date: '', start: 19, len: 1.5, topic: '', repeat: true, ...more });

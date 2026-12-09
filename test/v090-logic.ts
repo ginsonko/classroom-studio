@@ -132,6 +132,8 @@ ok('设置清洗：默认关闭，越界数字收回范围', () => {
 ok('课后：下课 15 分钟后才处理；已写总结 / 已处理 / 归档学生跳过；临时课按作答记录', () => {
   const slots = [slot('a', 's1', 16), slot('b', 's2', 14), slot('c', 's3', 17)];   // s1 17:30 下课；s3 18:30 下课
   const data: StudyData = emptyStudy();
+  assert.deepEqual(dueLessons(now, slots, S, data, new Set()), [], '纯课表不生成总结');
+  data.files.push({ studentId: 's1', kind: 'board', at: now.toISOString() } as StudyData['files'][number]);
   let due = dueLessons(now, slots, S, data, new Set());
   assert.deepEqual(due.map((d) => d.studentId), ['s1']);
   assert.equal(due[0].topic, '动量守恒', '课表主题是默认值时用学生最近的主题');

@@ -1,12 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight, Clock, Eye, FileArchive, FileAudio, FileImage, FileText, FileVideo, Folder, Globe, Pin, PinOff, Play,
   Presentation, Search, Star, X, Zap, FolderPlus, FilePlus2, RefreshCw,
 } from 'lucide-react';
-import { bytes, fileEntry, highlight, KIND_LABEL, prepareMaterial, search, type FileEntry, type FolderNode } from '../lib/library';
+import { bytes, fileEntry, highlight, KIND_LABEL, normalizePath, prepareMaterial, search, type FileEntry, type FolderNode } from '../lib/library';
 import { useCatalog } from '../lib/catalog';
 import { useStudy } from '../lib/studyStore';
-import { studentRecent } from '../lib/recentLogic';
+import { backfillStudentRecents, studentRecent, type RecordingForBackfill } from '../lib/recentLogic';
+import { checkCacheStatus, needsConvert, useDocCache, warmFolder } from '../lib/prepWarm';
+import { isLive, useRecording } from '../lib/recording';
 import { useStore } from '../lib/store';
 import type { Kind } from '../lib/types';
 import { addFiles, addRoot, addWeb, readDroppedFiles, refreshLibrary, removeLoose, removeRoot, useLib } from '../lib/useLib';
@@ -14,6 +16,9 @@ import { host } from '../lib/host';
 import { reportMaterialError } from '../doc/actions';
 import { CatalogPanel } from './CatalogPanel';
 import '../styles/doc.css';
+
+// 记录本会话已经尝试过历史录像自动回填的学生 ID，确保每位学生为空时温和回填一次，不重复刷 IPC
+const backfilledStudents = new Set<string>();
 
 const KIND_ICON: Record<Kind, typeof FileText> = {
   board: FileText, pdf: FileText, word: FileText, slides: Presentation, image: FileImage, video: FileVideo,
@@ -30,10 +35,16 @@ export function Library({ onTeacher, onStudent, onCue }: { onTeacher: (f: FileEn
   const roots = useStore((s) => s.roots);
   const pinned = useStore((s) => s.pinned);
   const recents = useStore((s) => s.recents);
+  const studentRecents = useStore((s) => s.studentRecents);
   const favorites = useStore((s) => s.favorites);
   const studentId = useStore((s) => s.studentId);
   const students = useStore((s) => s.students);
   const set = useStore((s) => s.set);
+  const docCached = useDocCache((s) => s.cached);
+  const warming = useDocCache((s) => s.warming);
+  const manualTotal = useDocCache((s) => s.manualTotal);
+  const manualDone = useDocCache((s) => s.manualDone);
+  const liveRecording = useRecording((s) => isLive(s.status.phase));
   const [folder, setFolder] = useState(() => localStorage.getItem('cs.library.folder') || '');
   const [q, setQ] = useState('');
   const [scoped, setScoped] = useState(false);
@@ -41,13 +52,93 @@ export function Library({ onTeacher, onStudent, onCue }: { onTeacher: (f: FileEn
   const [sel, setSel] = useState<string | null>(null);
   const [limit, setLimit] = useState(200);
   const [webOpen, setWebOpen] = useState(false), [webUrl, setWebUrl] = useState('');
-  // 1.7.0「最近」按学生看：选了学生时默认只看这位学生名下最近用过 / 更新过的文件，可以切回「全部」
+  // 1.9.0「最近」按学生看：选了学生时默认只看这位学生名下真实打开过的课件，可以切回「全部」
   const [recentAll, setRecentAll] = useState(false);
-  const study = useStudy((s) => s.data), catalog = useCatalog((s) => s.items);
+  const study = useStudy((s) => s.data);
 
   const student = students.find((s) => s.id === studentId);
   const node = lib?.folders.get(folder) ?? lib?.root;
   const results = useMemo(() => (lib && q.trim() ? search(lib, q, scoped ? folder : '') : null), [lib, q, scoped, folder]);
+
+  // 当前目录下可提前转码缓存的 PPT / Word 列表（含当前层与子目录前 40 份）
+  const folderConvertible = useMemo(() => {
+    if (!node) return [];
+    const out: string[] = [];
+    const visit = (n: FolderNode) => {
+      for (const f of n.files) {
+        if (out.length >= 40) return;
+        if (f.path && needsConvert(f.path)) out.push(normalizePath(f.path));
+      }
+      for (const c of n.folders) {
+        if (out.length >= 40) return;
+        visit(c);
+      }
+    };
+    visit(node);
+    return out;
+  }, [node]);
+
+  // 批量检查当前可见 PPT / Word 的转码缓存命中状态（渲染清爽小绿点微标）
+  useEffect(() => {
+    if (!host.electron || !lib) return;
+    const paths: string[] = [...folderConvertible];
+    const collectIds = (ids: string[]) => {
+      for (const id of ids.slice(0, 60)) {
+        const p = lib.files.get(id)?.path ?? id;
+        if (p && needsConvert(p)) paths.push(p);
+      }
+    };
+    if (results) for (const f of results.slice(0, 120)) { if (f.path && needsConvert(f.path)) paths.push(f.path); }
+    collectIds(recents);
+    collectIds(favorites);
+    if (student) collectIds((studentRecents?.[student.id] ?? []).map((x) => x.id));
+    if (paths.length) checkCacheStatus(paths);
+  }, [lib, folderConvertible, results, recents, favorites, student?.id, studentRecents]);
+
+  // 温和历史自动回填：当某学生 studentRecents 为空时，从其历史录像 chapters (kind==='material') 匹配资料库回填一次
+  useEffect(() => {
+    if (!host.electron || !lib || !lib.list.length || !student || student.id === 'free') return;
+    if ((studentRecents?.[student.id]?.length ?? 0) > 0 || backfilledStudents.has(student.id)) return;
+    backfilledStudents.add(student.id);
+    const sid = student.id;
+    void host.call<RecordingForBackfill[]>('recordings').then((recordings) => {
+      if (!Array.isArray(recordings) || !recordings.length) return;
+      const cur = useStore.getState();
+      if ((cur.studentRecents?.[sid]?.length ?? 0) > 0) return;
+      const byId = new Map<string, string>();
+      const byPath = new Map<string, string>();
+      for (const f of lib.list) {
+        byId.set(normalizePath(f.id).toLowerCase(), f.id);
+        if (f.path) byPath.set(normalizePath(f.path).toLowerCase(), f.id);
+      }
+      const excluded = [
+        ...(study.files ?? []).filter((f) => f.kind === 'board').map((f) => f.path),
+        ...(study.lessons ?? []).flatMap((l) => l.files ?? []),
+      ];
+      const filled = backfillStudentRecents({
+        studentId: sid,
+        existing: cur.studentRecents?.[sid],
+        recordings,
+        excludedPaths: excluded,
+        matchLibrary: (ref, title) => {
+          if (ref) {
+            if (lib.files.has(ref)) return ref;
+            const nr = normalizePath(ref).toLowerCase();
+            const hit = byId.get(nr) ?? byPath.get(nr);
+            if (hit) return hit;
+          }
+          if (title) {
+            const sameTitle = lib.list.filter((f) => f.title === title);
+            if (sameTitle.length === 1) return sameTitle[0].id;
+          }
+          return null;
+        },
+      });
+      if (filled.length > 0 && !(useStore.getState().studentRecents?.[sid]?.length)) {
+        useStore.getState().set({ studentRecents: { ...(useStore.getState().studentRecents ?? {}), [sid]: filled } });
+      }
+    }).catch(() => {});
+  }, [lib, student?.id, studentRecents, study.files, study.lessons]);
 
   if (!lib || !node) return <div className="lib-empty">{error || <><span className="spin" />正在读取资料目录…</>}<button className="lib-more" onClick={() => void refreshLibrary(true)}>重新读取</button></div>;
 
@@ -57,9 +148,13 @@ export function Library({ onTeacher, onStudent, onCue }: { onTeacher: (f: FileEn
   const toggleFav = (id: string) => set({ favorites: favorites.includes(id) ? favorites.filter((x) => x !== id) : [...favorites, id] });
   const go = (id: string) => { setFolder(id); localStorage.setItem('cs.library.folder', id); setTab('browse'); setQ(''); setLimit(200); };
 
-  const row = (f: FileEntry, showPath = false, loose = false) => {
+  const uncachedInFolder = folderConvertible.filter((p) => !docCached[p]);
+  const allFolderCached = folderConvertible.length > 0 && uncachedInFolder.length === 0;
+
+  const row = (f: FileEntry, showPath = false, loose = false, extraMeta?: string) => {
     const I = KIND_ICON[f.kind];
     const pair = f.pairId ? lib.files.get(f.pairId) : null;
+    const isDocCached = (f.kind === 'slides' || f.kind === 'word') && !!f.path && !!docCached[normalizePath(f.path)];
     return (
       <div
         key={f.id}
@@ -70,12 +165,16 @@ export function Library({ onTeacher, onStudent, onCue }: { onTeacher: (f: FileEn
         onDragStart={(e) => { e.dataTransfer.setData('text/x-cs-file', f.id); e.dataTransfer.effectAllowed = 'copy'; }}
         title={f.id}
       >
-        <span className={'lib-ico k-' + f.kind}><I size={15} strokeWidth={1.8} /></span>
+        <span className={'lib-ico k-' + f.kind}>
+          <I size={15} strokeWidth={1.8} />
+          {isDocCached && <i className="lib-cache-dot" data-qa="lib-cache-dot" title="已缓存 · 打开秒出" />}
+        </span>
         <span className="lib-name">
           <span className="lib-t">{q ? highlight(f.title, q).map(([s, h], i) => (h ? <mark key={i}>{s}</mark> : s)) : f.title}</span>
           <span className="lib-m">
             {KIND_LABEL[f.kind]} · {bytes(f.size)}
             {pair && <em className={'pair ' + f.pairRole}>{f.pairRole === 'question' ? '有解析' : '解析版'}</em>}
+            {extraMeta && <span className="lib-used"> · {extraMeta}</span>}
             {showPath && <span className="lib-path"> · {f.folder.split('/').slice(-2).join(' / ')}</span>}
           </span>
         </span>
@@ -163,6 +262,17 @@ export function Library({ onTeacher, onStudent, onCue }: { onTeacher: (f: FileEn
                 <button onClick={() => go(c.id)} className={i === crumbs.length - 1 ? 'cur' : ''}>{c.name}</button>
               </span>
             ))}
+            {host.electron && folderConvertible.length > 0 && (
+              <button
+                className={'lib-warmbtn' + (allFolderCached ? ' done' : '')}
+                data-qa="lib-warm-folder"
+                disabled={liveRecording || allFolderCached || (warming && manualTotal > 0)}
+                onClick={() => warmFolder(uncachedInFolder)}
+                data-tip={liveRecording ? '正在上课录像中，下课后可一键提前缓存' : allFolderCached ? '当前目录下的 PPT / Word 课件已全部预缓存' : `后台低优提前缓存本目录 ${uncachedInFolder.length} 份 PPT / Word，上课时秒开`}
+              >
+                {allFolderCached ? '已缓存' : warming && manualTotal > 0 ? `缓存中 ${manualDone}/${manualTotal}` : '提前缓存'}
+              </button>
+            )}
             {folder === 'loose:' && node.files.length > 0 && (
               <button className="lib-clear" onClick={() => { if (confirm(`从临时列表移除全部 ${node.files.length} 个课件？\n只是不再列出，电脑上的文件不会删除。`)) removeLoose(); }} title="只是不再列出，电脑上的文件不会删除">清空</button>
             )}
@@ -186,9 +296,20 @@ export function Library({ onTeacher, onStudent, onCue }: { onTeacher: (f: FileEn
         <div className="lib-list">
           {student && <div className="lib-seg" data-qa="recent-scope"><button className={recentAll ? '' : 'on'} onClick={() => setRecentAll(false)}>{student.name}</button><button className={recentAll ? 'on' : ''} onClick={() => setRecentAll(true)}>全部</button></div>}
           {student && !recentAll ? (() => {
-            const items = studentRecent({ studentId: student.id, recents, pathOf: (id) => lib.files.get(id)?.path ?? id, files: study.files, preps: study.preps, lessons: study.lessons, catalog: Object.values(catalog) });
-            return items.length ? items.map((it) => { const f = lib.files.get(it.path); return f ? <div key={it.path} data-qa="recent-student">{row(f, true)}</div> : <div key={it.path} className="lib-f" data-qa="recent-student" title={it.path} onClick={() => { try { onTeacher(fileEntry(it.path)); } catch (e) { reportMaterialError(e, '打开文件'); } }}><span className="lib-name"><span className="lib-t">{it.title}</span><span className="lib-m">{it.opened ? '最近打开 · ' : ''}{it.why}{it.at ? ' · ' + it.at.slice(5, 10).replace('-', '/') : ''}</span></span></div>; })
-              : <div className="lib-empty">{student.name}名下还没有文件。备课、板书、课后总结导出的文件，和打开过的这位学生的资料会出现在这里</div>;
+            const items = studentRecent({
+              studentId: student.id,
+              studentRecents,
+              pathOf: (id) => lib.files.get(id)?.path ?? id,
+              titleOf: (id) => lib.files.get(id)?.title ?? '',
+              files: study.files,
+              lessons: study.lessons,
+            });
+            return items.length ? items.map((it) => {
+              const f = lib.files.get(it.id) ?? lib.files.get(it.path);
+              return f
+                ? <div key={it.id} data-qa="recent-student">{row(f, true, false, it.why)}</div>
+                : <div key={it.id} className="lib-f" data-qa="recent-student" title={it.path} onClick={() => { try { onTeacher(fileEntry(it.path)); } catch (e) { reportMaterialError(e, '打开文件'); } }}><span className="lib-name"><span className="lib-t">{it.title}</span><span className="lib-m">{it.why}</span></span></div>;
+            }) : <div className="lib-empty">{student.name}名下还没有打开过的课件。选中{student.name}时打开或上屏的课件会记录在这里</div>;
           })() : recents.length ? listFiles(recents) : <div className="lib-empty">打开或展示过的课件会出现在这里</div>}
         </div>
       ) : tab === 'fav' ? (

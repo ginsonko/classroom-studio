@@ -9,11 +9,11 @@ import type {TranscriptMeta} from './asr';
 import type {AfterMeta} from './afterClassLogic';
 export interface RecordJob {id:string;title?:string;progress?:number}
 export interface RecordStatus {phase:string;/** 1.7.0 刚丢弃的短录像：until 之前可以撤销 */discarded?:{id:string;seconds:number;until:number;limit:number}|null;id?:string;studentId?:string|null;folder?:string;startedAt?:number;bytes?:number;micLevel?:number;systemLevel?:number;error?:string;path?:string;warning?:string;audio?:{microphone:boolean;system:boolean};jobs?:RecordJob[]}
-export interface RecordRow {id:string;createdAt:string;phase:string;bytes:number;folder:string;mp4:string;raw:string;title?:string;studentId?:string|null;progress?:number;startedAt?:number;endedAt?:number;error?:string|null;chapters?:Chapter[];analysis?:RecordAnalysis|null;parts?:RecordPart[];splitting?:boolean;splitError?:string|null;transcript?:TranscriptMeta|null;after?:AfterMeta|null}
+export interface RecordRow {quiet?:boolean;id:string;createdAt:string;phase:string;bytes:number;folder:string;mp4:string;raw:string;title?:string;studentId?:string|null;progress?:number;startedAt?:number;endedAt?:number;error?:string|null;chapters?:Chapter[];analysis?:RecordAnalysis|null;parts?:RecordPart[];splitting?:boolean;splitError?:string|null;transcript?:TranscriptMeta|null;after?:AfterMeta|null}
 /** 给微信用的分段（每段不到 1 小时），在录像文件夹的「微信分段」里 */
 export interface RecordPart {file:string;path:string;seconds:number;bytes:number}
 /** 下课分析录像的结果（存在 recording.json 里）；sortId 指向可整批撤销的那条整理记录 */
-export interface RecordAnalysis {at:string;frames:number;/** 1.7.0 看了几页（板书原图 + 录像画面）、这节课一共有几处书写 / 翻页、其中板书原图几张 */pages?:number;pagesAll?:number;boards?:number;questions:number;attempts:number;map:number;summary:string;weak:string[];sortId?:string;error?:string;
+export interface RecordAnalysis {visionModel?:string;textModel?:string;elapsedMs?:number;skippedFrames?:{from:number;count:number;reason:string}[];fullText?:string;todo?:{t:number;text:string}[];at:string;frames:number;/** 1.7.0 看了几页（板书原图 + 录像画面）、这节课一共有几处书写 / 翻页、其中板书原图几张 */pages?:number;pagesAll?:number;boards?:number;questions:number;attempts:number;map:number;summary:string;weak:string[];sortId?:string;error?:string;
   /** 1.6 课后精析：用了多少句课堂原话、待确认几道、没做精析的原因（没转写 / 超过花费上限 / 出错） */
   voice?:number;pending?:number;taught?:number;fineSkip?:string;
   segments?:{t0:number;t1:number;kind:string;title:string}[];

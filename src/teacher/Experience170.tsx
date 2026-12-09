@@ -1,4 +1,4 @@
-// 1.8.0 体验改进：「这次更新了什么」导览卡、「帮我查查」免费自检面板、硬盘快满提醒条。
+// 1.9.0 体验改进：「这次更新了什么」导览卡、「帮我查查」免费自检面板、硬盘快满提醒条。
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { AlertTriangle, CheckCircle2, HardDrive, Loader2, Search, Sparkles, X, XCircle } from 'lucide-react';
@@ -8,17 +8,17 @@ import { openAccount, useAccount } from '../account/account';
 import { openDeliverDrawer } from './AfterClassDeliver';
 import '../styles/experience.css';
 
-export const WHATS_NEW_VERSION = '1.8.0';
+export const WHATS_NEW_VERSION = '1.9.0';
 
 type Go = () => void;
 const page = (p: string): Go => () => useStore.getState().set({ page: p } as never);
 export const WHATS_NEW: { title: string; text: string; go: Go }[] = [
-  { title: '「课后发家长」统一交付袋，整套直接拖进微信群', text: '顶栏新增「发家长」：自动聚齐这堂课的回放（超 1 小时优先勾微信分段）、六宫格家长长图、板书 PDF 和课后作业（答案版自动折叠防误发），按住直接拖进桌面微信群。', go: () => openDeliverDrawer() },
-  { title: '全站文件原地轻预览，再也不跳页、不顶掉预监', text: '在回放、学生页、课后总结、AI 助教里点任何视频、长图、PDF、Word、PPT 都在当前页秒开预览，不影响正在准备的上课预监。', go: page('replay') },
-  { title: '上下课按钮三段式防漏录 + 自由拖动与自动避让', text: '开课前醒目提示（写板书忘开录还会轻提醒），上课中自动半透明退居边角不抢眼，到下课点重新高亮提醒；可自由拖动位置，遇占满课件自动让开右上角按钮。', go: page('console') },
-  { title: '常驻「一键清空上堂课」，清前自动存板书可恢复', text: '顶栏学生名旁和左侧浮层常驻清空按钮，换学生未清时高亮提醒，清前自动把写过的板书存 PDF 归到原学生名下，清完还能一键「恢复课面」。', go: page('console') },
-  { title: '玲珑账号与 AI 工坊真题核对、离线公式课件包', text: '登录玲珑账号即配好 AI，三档线路可切换；工坊做课件带离线 KaTeX 公式与截图自检，出题联网查真题并对照原卷核对。', go: page('agents') },
-  { title: '品牌焕新「玲珑课堂」1.8.0，大存档自动无损瘦身', text: '换上全新玲珑课堂品牌与家族图标，原有数据、录像、课件和账号 100% 原地继承；自动清理旧课件陈年撤销缓存（笔迹一笔不丢），并提供「帮我查查」免费自检。', go: () => openSelfCheck() },
+  { title: 'AI 录像分析根治 300 秒超时 + 独立模型切换 + 重跑联动刷新长图', text: '看画面全面提速（缩图降批、流式空闲计时、失败拆半与断点续跑，部分帧失败也能保底出小结）；可单独给「录像看图」和「精析/总结」换模型；重分析成功后自动更新发家长长图与内容（已手改评语则保留不覆盖），原地可展开完整精析。', go: page('replay') },
+  { title: '画笔手感大升级：不误弹文字、E/B 往返橡皮、10 语义色 + 自定义取色', text: '教师浮层常驻「课件 ↔ 黑板」互切（Alt+B 也行）；画笔与图形模式不再误判双击唤出文字框；手写笔侧键/按 E 往返切换橡皮与上一支笔；10 色高对比笔色 + 自定义 #hex 取色；文字工具单击永远新建独立文本框，彻底允许重叠。', go: page('console') },
+  { title: '圆心定圆 & 切点找圆 + 磁场默认去圈 + 12 种立体物理原理图', text: '画圆新增「圆心定圆」「切点找圆（先钉粒子入射切点，鼠标即圆心）」与圆心 O / 轨迹圆弧裁剪；磁场 ×/· 默认去掉外圆圈；物理器材库新增「原理与仪器」12 种高清矢量立体图（示波器、电动机、磁电式电流表、速度选择器、质谱仪、回旋加速器、磁流体发电机、霍尔元件、光电效应、氢原子能级、交流发电机、电磁流量计）。', go: page('console') },
+  { title: 'PPT 首屏秒开边转边看 + 极速预览 + 课前静默预缓存', text: '打开 PPT 优先插队、第 1 页落盘即刻上屏（剩余页后台边转边推、写字不丢笔迹）；加载条支持「极速模式先看」；资料库显示已缓存小绿点，目录一键「提前缓存」并在空闲时段自动预热近期课件。', go: page('console') },
+  { title: '学生端一键左右分屏 + PPT/文档原地贴图与无闪框选搬运', text: '学生界面一键切换「课件+黑板」「双课件并排」「同课件双页对照」，中间 6px 分割线可拖比例，画笔落哪边写哪边；PPT/PDF/Word 可直接 Ctrl+V 贴图不强切黑板，按 Ctrl+Shift+C 页内无闪框选复制到另一页粘贴。', go: page('console') },
+  { title: '「发家长」杜绝请假空占位 + 最近文件「按学生」只看真实课件', text: '没上成课的排课不再在「发家长」生成占位卡片，课表支持点「今日请假」单日跳过并保留循环排课；资料库「最近 → 某学生」只显示给这位学生真实打开过的课件与日期，不再混入反馈长图和板书。', go: () => openDeliverDrawer() },
 ];
 
 /* ── 这次更新了什么 ─────────────────────────── */
@@ -50,7 +50,7 @@ export function WhatsNew() {
   const close = () => { useWhatsNew.setState({ open: false }); void host.call('whatsNew.seen', WHATS_NEW_VERSION).catch(() => {}); };
   return <div className="xp-back" role="dialog" aria-label="这次更新了什么" data-qa="whats-new">
     <div className="xp-card">
-      <h3><Sparkles size={17} />玲珑课堂 1.8.0 · 这次更新了什么<button className="xp-x" aria-label="关闭" onClick={close}><X size={15} /></button></h3>
+      <h3><Sparkles size={17} />玲珑课堂 1.9.0 · 这次更新了什么<button className="xp-x" aria-label="关闭" onClick={close}><X size={15} /></button></h3>
       <ol>{WHATS_NEW.map((x, i) => <li key={i}><div><b>{x.title}</b><p>{x.text}</p></div><button data-qa={'wn-go-' + i} onClick={() => { close(); x.go(); }}>去看看</button></li>)}</ol>
       <div className="xp-b"><span>以后在「帮助 → 关于与更新」里还能再看</span><button className="pri" data-qa="wn-ok" onClick={close}>知道了</button></div>
     </div>

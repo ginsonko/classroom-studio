@@ -5,7 +5,7 @@ import { host } from '../lib/host';
 import { useStore } from '../lib/store';
 import { useStudy } from '../lib/studyStore';
 import { isLive, useRecording, type RecordRow } from '../lib/recording';
-import { asrApi, useAsr } from '../lib/asr';
+import { asrApi, startAsrInstall, useAsr } from '../lib/asr';
 import { analyzeRecording, useRecordAnalysis } from '../lib/recordAnalysis';
 import { dismissAfter, stepsFor, useAfter, type AfterSettings } from '../lib/afterClass';
 import { chipOf, chipRow, chipWorth, type Step } from '../lib/afterClassLogic';
@@ -20,7 +20,8 @@ import '../styles/after.css';
 const ICON: Record<Step['state'], React.ReactNode> = {
   done: <Check size={12} />, run: <Loader2 size={12} className="spin" />, wait: <Clock3 size={12} />, skip: <Minus size={12} />, off: <Minus size={12} />, error: <TriangleAlert size={12} />,
 };
-const retryLabel = (s: Step) => s.retry === 'asr' ? (s.state === 'error' ? '重新转写' : '现在转写')
+const retryLabel = (s: Step) => s.retry === 'asr_install' ? '下载语音组件'
+  : s.retry === 'asr' ? (s.state === 'error' ? '重新转写' : '现在转写')
   : s.retry === 'analyze' ? (s.state === 'error' ? '重新分析' : s.key === 'fine' ? '听着原话再分析' : '现在分析')
   : s.state === 'error' ? '重新写' : '现在写';
 
@@ -63,7 +64,8 @@ export function AfterClassChip() {
   const retry = async (s: Step) => {
     setDoing(s.key);
     try {
-      if (s.retry === 'asr') { await asrApi.transcribe(row.id); await useAsr.getState().load(); }
+      if (s.retry === 'asr_install') { await startAsrInstall(); }
+      else if (s.retry === 'asr') { await asrApi.transcribe(row.id); await useAsr.getState().load(); }
       else if (s.retry === 'analyze') { setOpen(false); await analyzeRecording(row.id); }
       else if (s.retry === 'summary') { await summarizeRecord(row.id); toast(`「${who}」的课后总结写好了，到「学情 → 课后总结」确认后再发给家长`, { ms: 10000 }); }
     } catch (e) {

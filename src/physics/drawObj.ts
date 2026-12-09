@@ -3,6 +3,7 @@ import type { PhysObj } from './model';
 import { fillTextPx } from '../ink/pxText';
 import { drawMath } from './drawMath';
 import { drawChem } from './drawChem';
+import { drawPhysDiag } from './drawPhysDiag';
 
 /** Shared vector renderer. All coordinates are in page-width units. */
 export function drawObj(d: DrawCtx, o: PhysObj, opts: { ghost?: boolean; selected?: boolean; color?: string } = {}) {
@@ -125,11 +126,17 @@ export function drawObj(d: DrawCtx, o: PhysObj, opts: { ghost?: boolean; selecte
       ctx.strokeStyle = d.color('orange'); path([[-w * .17, h * .32], [0, y1], [w * .17, h * .32]]); ctx.strokeStyle = col; break;
     case 'field-b-in': case 'field-b-out': {
       const space = Math.max(.015, n('spacing', .035)), cols = Math.max(1, Math.min(24, Math.floor(w / space))), rows = Math.max(1, Math.min(24, Math.floor(h / space)));
-      ctx.save(); ctx.globalAlpha *= .65; ctx.strokeStyle = accent; ctx.fillStyle = accent; ctx.lineWidth = .0014;
+      // 课本画法：默认只画 × / ·（不带外圈），× 加大、· 是粗实心点；勾选「带外圆圈」才是 1.8.0 以前的 ⊗ / ⊙
+      const ringed = o.props.circle === true || o.props.circle === 'true';
+      ctx.save(); ctx.globalAlpha *= ringed ? .65 : .78; ctx.strokeStyle = accent; ctx.fillStyle = accent; ctx.lineWidth = ringed ? .0014 : .0017;
       for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-        const x = x0 + w * (i + .5) / cols, y = y0 + h * (j + .5) / rows, r = Math.min(.006, w / cols * .18, h / rows * .18); circle(x, y, r);
-        if (o.kind === 'field-b-in') { const a = r * .55; line(x - a, y - a, x + a, y + a); line(x - a, y + a, x + a, y - a); }
-        else circle(x, y, r * .22, true);
+        const x = x0 + w * (i + .5) / cols, y = y0 + h * (j + .5) / rows, r = Math.min(.006, w / cols * .18, h / rows * .18);
+        if (ringed) {
+          circle(x, y, r);
+          if (o.kind === 'field-b-in') { const a = r * .55; line(x - a, y - a, x + a, y + a); line(x - a, y + a, x + a, y - a); }
+          else circle(x, y, r * .22, true);
+        } else if (o.kind === 'field-b-in') { const a = r * .85; line(x - a, y - a, x + a, y + a); line(x - a, y + a, x + a, y - a); }
+        else circle(x, y, Math.max(r * .42, .0016), true);
       }
       ctx.restore(); break;
     }
@@ -197,6 +204,7 @@ export function drawObj(d: DrawCtx, o: PhysObj, opts: { ghost?: boolean; selecte
     default:
       if (o.kind.startsWith('m-')) drawMath(d, o, col);
       else if (o.kind.startsWith('c-')) drawChem(d, o, col);
+      else if (o.kind.startsWith('diag-')) drawPhysDiag(d, o, col);
   }
   if (o.label && !noLabel) text(o.label, 0, labelInside ? 0 : y1 + .017, Math.max(.012, Math.min(.024, labelInside ? h * .42 : .018)));
   if (opts.selected) { ctx.save(); ctx.lineWidth = .001; ctx.strokeStyle = '#3dd9eb'; ctx.setLineDash([.004, .004]); ctx.strokeRect(x0 - .005, y0 - .005, w + .01, h + .01); ctx.restore(); }

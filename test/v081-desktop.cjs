@@ -78,7 +78,7 @@ const timer = setTimeout(() => { console.error('v081 desktop timed out'); app.ex
   if (process.env.CS_SHOW !== '1') dock.setPosition(left, 30);
   const D = run(dock, 'dock');
   await until(() => call(dock, '!!window.__studioQA').catch(() => false), 15000, 'dock QA hook');
-  const dclick = (sel, text) => D(`const b=[...document.querySelectorAll(${JSON.stringify(sel)})].find(b=>b.innerText.includes(${JSON.stringify(text)})||b.getAttribute('aria-label')===${JSON.stringify(text)});if(!b)throw Error('no button '+${JSON.stringify(sel + ' ' + text)});b.click();return true`);
+  const dclick = (sel, text) => D(`const b=[...document.querySelectorAll(${JSON.stringify(sel)})].find(b=>b.innerText.includes(${JSON.stringify(text)})||b.getAttribute('aria-label')===${JSON.stringify(text)}||(b.getAttribute('aria-label')||'').startsWith(${JSON.stringify(text)}));if(!b)throw Error('no button '+${JSON.stringify(sel + ' ' + text)});b.click();return true`);
   await dclick('.tdock .tp-b', '橡皮 · 再点一次选局部 / 整笔擦除和大小，笔尾也能擦');
   await until(() => D(`return !!document.querySelector('.eraser-options')`), 3000, 'eraser options open');
   const opts = await D(`const e=document.querySelector('.eraser-options');return {modes:[...e.querySelectorAll('.eo-row:not(.eo-size) button')].map(b=>b.innerText.split('\\n')[0]),on:e.querySelector('.eo-row button.on b').innerText,sizes:e.querySelectorAll('.eo-size button').length}`);

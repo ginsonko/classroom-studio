@@ -96,8 +96,8 @@ const timer = setTimeout(() => { console.error('dock-ui timed out'); app.exit(1)
 
   // 弹出菜单（多工具组）一击打开
   const flyOk = await call(dock, `(async()=>{const g=[...document.querySelectorAll('.tdock .tp-g')].find(x=>x.querySelector('.tp-caret'));const b=g.querySelector('.tp-b');b.click();await new Promise(r=>setTimeout(r,50));if(!b.classList.contains('on'))b.click();await new Promise(r=>setTimeout(r,80));return !!document.querySelector('.tp-fly');})()`);
-  assert.ok(flyOk); await sleep(250);
-  const flyShape = shapes.at(-1); assert.ok(flyShape[0].width === geo.w || Math.round(flyShape[0].width) === geo.w);
+  assert.ok(flyOk);
+  await until(() => { const s = shapes.at(-1); return s && (s[0].width === geo.w || Math.round(s[0].width) === geo.w); }, 3000);
   await call(dock, `document.querySelector('.tp-fly .tp-fi').click(); true`); await until(() => call(dock, '!document.querySelector(".tp-fly")'));
   mark('tool group flyout opens, is exposed by the shape, and closes on pick');
 
@@ -187,7 +187,7 @@ const timer = setTimeout(() => { console.error('dock-ui timed out'); app.exit(1)
   const rectId = 'rect-' + Date.now();
   await call(student, `__studioQA.useStore.getState().addStroke(${JSON.stringify(key)},{id:'${rectId}',author:'teacher',layer:'public',tool:'rect',color:'red',size:3,pts:[0.2,0.2,0.5,0.4,0.4,0.5]});true`);
   await until(async () => (await T(`ink[${JSON.stringify(key)}]?.some(s=>s.id==='${rectId}')`)));
-  await call(dock, `document.querySelector('.tdock .tdock-row .tp-b').click(); true`); // 浮层「撤销」
+  await call(dock, `document.querySelector('.tdock .tdock-row .tp-b[data-tip^="撤销"]').click(); true`); // 浮层「撤销」
   await until(async () => !(await call(student, `__studioQA.useStore.getState().ink[${JSON.stringify(key)}]?.some(s=>s.id==='${rectId}')`)));
   assert.ok(!errors.some((e) => /not extensible/.test(e)), errors.join('\n'));
   mark('a shape drawn in the student window is recorded by the teacher console and the dock can undo it');

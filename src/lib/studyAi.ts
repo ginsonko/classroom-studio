@@ -1,3 +1,4 @@
+import { host } from './host';
 // 学情闭环里用到 AI 的地方：识题打标签、课后总结、学生画像、原创题 + 自检、课件大纲。
 // 都有不用模型的规则版兜底；模型的回复一律当不可信输入，逐字段校验。
 import { ai, type AiConfig } from './ai';
@@ -48,7 +49,7 @@ export async function readQuestion(cfg: AiConfig | null, o: { text?: string; ima
 }
 
 type LessonText = Pick<LessonNote, 'summary' | 'strengths' | 'problems' | 'next' | 'parent' | 'oneLine' | 'pending' | 'covered'>;
-export async function lessonByAi(i: LessonInput): Promise<LessonText & { model: string }> {
+export async function lessonByAi(i: LessonInput, textModel?: string): Promise<LessonText & { model: string }> {
   const lines = i.attempts.map(({ q, a }, n) => {
     const how = [typeof a.level === 'number' ? levelText(a.level) : '', a.mode ? MODE_NAME[a.mode] : '', a.misconception ? '误区：' + a.misconception : ''].filter(Boolean).join('，');
     const said = a.evidence?.find((e) => e.who === 'student')?.text;
@@ -67,7 +68,8 @@ export async function lessonByAi(i: LessonInput): Promise<LessonText & { model: 
     '语气要积极、让学生和家长有信心：写讲了哪些题、学生做到了什么、哪里有进步、下一步怎么练。严禁写"不能证明…""暂不能判断""无法确定""证据不足""录像里看不出"这类防御性的话，也不要提把握几成、AI、录像、转写这些过程；拿不准的事不要写进 summary / strengths / problems / next / parent，放进 pending（只给老师看）。需要加强的点用"接下来重点练…"这种建设性的说法。',
     '输出 JSON：{"oneLine":"一句话说这节课讲了什么（20~40 字，例如：讲了牛顿第二定律的 5 道连接体题，受力分析更熟练了）","summary":"本节课总结 2~4 句","strengths":["做得好的点"],"problems":["需要加强的点"],"next":["下一步建议"],"parent":"给家长的话","pending":["拿不准、要老师确认的事（可以为空）"],"covered":["每道题一句「练了什么」，上面没有题目列表就输出 []"]}',
   ].filter(Boolean).join('\n\n');
-  const r = await ai.chat([{ role: 'system', content: sys(i.subject) }, { role: 'user', content: prompt }], { json: true, maxTokens: 1500, temperature: 0.4, feature: '课后总结' });
+  const settings = await host.call<{ analysisTextModel?: string }>('settings');
+  const r = await ai.chat([{ role: 'system', content: sys(i.subject) }, { role: 'user', content: prompt }], { json: true, maxTokens: 1500, temperature: 0.4, feature: '课后总结', model: textModel || settings.analysisTextModel || undefined });
   const j = looseJSON(r.content) as Record<string, unknown> | null;
   if (!j || !str(j.summary) || !str(j.parent)) throw new Error('模型没有按格式返回课后总结，请重试');
   // 兜底：模型偶尔还是会写防御性的话，挪进「待确认」，不进家长版
